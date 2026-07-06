@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="stylesheet" type="text/css" href="splash.css" />
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, width=device-width, height=device-height, user-scalable=0"
+    />
+    <title>The Daily Zomble</title>
+  </head>
+  <body class="app">
+    <div class="fog fog-left"></div>
+    <div class="fog fog-right"></div>
+
+    <main class="card">
+      <div class="logo">🧟</div>
+      <h1 class="title">THE DAILY ZOMBLE</h1>
+      <div class="rule"></div>
+
+      <div class="stats">
+        <div class="stat"><span class="num" id="day">—</span><span class="lbl">DAY</span></div>
+        <div class="stat">
+          <span class="num" id="players">—</span><span class="lbl">PLAYING TODAY</span>
+        </div>
+      </div>
+
+      <div class="leader" id="leader">&nbsp;</div>
+
+      <p class="teaser">Map &amp; weapon are a secret.<br />One run. One shot at #1.</p>
+
+      <button class="play" id="play">▶ PLAY TODAY</button>
+    </main>
+
+    <script type="module" src="splash.ts" defer></script>
+  </body>
+</html>

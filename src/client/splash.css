@@ -1,0 +1,155 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+.app {
+  position: relative;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: #e8eaed;
+  background: radial-gradient(125% 100% at 50% 0%, #1b212a 0%, #0b0d11 72%);
+}
+
+/* --- Drifting fog wisps on the left & right edges --- */
+.fog {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 46%;
+  pointer-events: none;
+  filter: blur(26px);
+  opacity: 0.55;
+}
+.fog-left {
+  left: -10%;
+  background: radial-gradient(55% 45% at 32% 42%, rgba(160, 170, 180, 0.32), transparent 70%);
+  animation: drift-left 9s ease-in-out infinite alternate;
+}
+.fog-right {
+  right: -10%;
+  background: radial-gradient(55% 45% at 68% 58%, rgba(150, 160, 175, 0.28), transparent 70%);
+  animation: drift-right 11s ease-in-out infinite alternate;
+}
+@keyframes drift-left {
+  from {
+    transform: translate(-4%, -7%);
+  }
+  to {
+    transform: translate(3%, 8%);
+  }
+}
+@keyframes drift-right {
+  from {
+    transform: translate(4%, 7%);
+  }
+  to {
+    transform: translate(-3%, -8%);
+  }
+}
+
+/* --- Content card --- */
+.card {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 24px;
+  max-width: 440px;
+  width: 100%;
+}
+
+.logo {
+  font-size: 46px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.6));
+}
+
+.title {
+  font-size: clamp(26px, 8vw, 44px);
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: #ff3b3b;
+  text-shadow: 0 2px 0 #000, 0 0 20px rgba(255, 40, 40, 0.35);
+}
+
+.rule {
+  width: 72%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255, 59, 59, 0.5), transparent);
+}
+
+.stats {
+  display: flex;
+  gap: 30px;
+  margin-top: 4px;
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.num {
+  font-size: clamp(22px, 6.5vw, 32px);
+  font-weight: 900;
+  color: #ffffff;
+}
+.lbl {
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  color: #8b93a0;
+}
+
+.leader {
+  min-height: 18px;
+  font-size: clamp(12px, 3.4vw, 14px);
+  color: #ffd36b;
+}
+
+.teaser {
+  font-size: clamp(13px, 3.6vw, 15px);
+  line-height: 1.55;
+  color: #aab2bd;
+}
+
+.play {
+  margin-top: 8px;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 28px;
+  font-size: clamp(16px, 4.6vw, 20px);
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  color: #0b0d11;
+  background: #ff2b2b;
+  cursor: pointer;
+  box-shadow: 0 6px 0 #a30f0f, 0 9px 20px rgba(0, 0, 0, 0.45);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.play:active {
+  transform: translateY(3px);
+  box-shadow: 0 3px 0 #a30f0f, 0 5px 12px rgba(0, 0, 0, 0.4);
+}
+@keyframes pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}

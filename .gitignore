@@ -1,0 +1,23 @@
+# Dependencies
+node_modules
+
+# Build output
+dist
+
+# Env / OS
+.env
+.env.*
+.DS_Store
+
+# Devvit local
+.devvit
+
+# Raw source art (not needed to build/run) — ship only public/assets, not the sources
+asset-sources/
+
+# Local tooling & editor caches
+.claude/
+.claude*
+.agent/
+.agents/
+.cursor/
