@@ -1,5 +1,8 @@
 // Device pixel ratio, capped so we don't allocate enormous canvases.
-export const DPR = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 3);
+export const DPR = Math.min(
+  (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+  3
+);
 
 // Render all text at the device pixel ratio so fonts stay sharp on HiDPI phones.
 export const TEXT_RES = DPR;

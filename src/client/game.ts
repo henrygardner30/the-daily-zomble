@@ -35,7 +35,16 @@ const config: Phaser.Types.Core.GameConfig = {
     width: 1024,
     height: 768,
   },
-  scene: [Boot, Preloader, Title, Tutorial, MainGame, GameOver, Credits, PracticeSetup],
+  scene: [
+    Boot,
+    Preloader,
+    Title,
+    Tutorial,
+    MainGame,
+    GameOver,
+    Credits,
+    PracticeSetup,
+  ],
 };
 
 const StartGame = (parent: string) => {

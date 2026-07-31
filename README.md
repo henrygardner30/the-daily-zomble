@@ -54,14 +54,20 @@ the-daily-zomble/
 ├── package.json                # Scripts (build / type-check / lint / deploy / launch) + deps
 │
 ├── src/
-│   ├── shared/
-│   │   └── api.ts               # The client server contract: request/response types,
-│   │                            #   day-rollover math, and the anti-cheat score bounds
+│   ├── shared/                  # The client <-> server contract (both sides import this)
+│   │   ├── api.ts               #   request/response types, day-rollover math, anti-cheat bounds
+│   │   └── prng.ts              #   seeded PRNG used by both the daily config and the map layout
 │   │
 │   ├── server/                  # Runs on Devvit's Node runtime (Hono + Redis)
 │   │   ├── index.ts             # Server entry: mounts the /api and /internal routers
-│   │   ├── core/
-│   │   │   └── post.ts          # Creates a "Day N" custom post (title from the date)
+│   │   ├── core/                # Redis schema, day math, and the pieces routes/ build on
+│   │   │   ├── keys.ts          #   every redis key in one place
+│   │   │   ├── day.ts           #   day-index / date-key helpers
+│   │   │   ├── dailyConfig.ts   #   seeds + resolves a day's modifiers (incl. winner picks)
+│   │   │   ├── leaderboard.ts   #   the daily sorted set + per-run stats
+│   │   │   ├── picks.ts         #   winner slot reservation/commit
+│   │   │   ├── brag.ts          #   the "share in comments" text
+│   │   │   └── post.ts          #   creates a "Day N" custom post
 │   │   └── routes/
 │   │       ├── api.ts           # Gameplay API: /daily config, /score (+validation),
 │   │       │                    #   /run/start token, /pick (winner), /share (comment)
@@ -74,8 +80,38 @@ the-daily-zomble/
 │       ├── game.html / .css     # Host page for the expanded (full-screen) game
 │       ├── splash.html/.css/.ts # Compact in-feed preview card (day · players · #1) + Play
 │       ├── net.ts               # fetch() wrappers around every /api endpoint
-│       ├── ui.ts                # HiDPI helpers (DPR, px() scaling) used by all scenes
 │       ├── modifiers.ts         # Per-modifier gameplay stats (weapon tuning, zombie stats)
+│       ├── assets.ts            # Texture composition shared by Boot + Preloader
+│       │
+│       ├── ui/                  # Shared menu chrome (Title/Tutorial/GameOver/Credits/PracticeSetup)
+│       │   ├── scale.ts         #   HiDPI helpers (DPR, px() scaling)
+│       │   ├── theme.ts         #   the shared palette (colors, fonts)
+│       │   ├── MenuScene.ts     #   base Scene: page bg + resize→layout() wiring
+│       │   ├── backdrop.ts      #   the tiled-dirt + glow + vignette backdrop
+│       │   ├── bottomButton.ts  #   the full-width matte-red CTA bar
+│       │   ├── text.ts          #   text/pill helpers
+│       │   ├── textures.ts      #   generated radial-gradient textures
+│       │   ├── effects.ts       #   the "stomp"/scale-in text entrances
+│       │   ├── Overlay.ts       #   tracked-teardown bookkeeping for popups
+│       │   ├── PickModal.ts     #   the winner's "set tomorrow's twist" popup
+│       │   └── SharePopup.ts    #   the copy/comment share confirm popup
+│       │
+│       ├── game/                # Gameplay subsystems the Game scene wires together
+│       │   ├── tuning.ts        #   every tunable gameplay constant
+│       │   ├── MapBuilder.ts    #   generates the daily arena (clusters, roads, hazards)
+│       │   ├── FlowField.ts     #   zombie pathfinding (grid + BFS distance field)
+│       │   ├── Hud.ts           #   stat panel + minimap
+│       │   ├── PickupSystem.ts  #   heart/shield drops on the ground
+│       │   ├── ShieldFx.ts      #   the shield bubble visual
+│       │   ├── GameAudio.ts     #   growls + the ticking clock
+│       │   ├── textures.ts      #   generated gameplay textures (bullet, gore, vignette...)
+│       │   └── fire.ts / fx.ts  #   the fire hazard sprite + floating damage/pickup labels
+│       │
+│       ├── preview/             # The small hand-driven "diorama" shared by Tutorial + PracticeSetup
+│       │   ├── Diorama.ts       #   framed mini-arena: floor, bullets, zombies
+│       │   ├── actors.ts        #   shared hero/weapon/reticle factories
+│       │   └── demos/           #   the Tutorial's 4 animated steps
+│       │
 │       └── scenes/
 │           ├── Boot.ts          # Loads the font + splash bg, then → Preloader
 │           ├── Preloader.ts     # Loads all art/audio, builds sprite animations

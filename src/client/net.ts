@@ -12,7 +12,10 @@ import type {
 export async function getDaily(): Promise<DailyResponse> {
   // In local dev, forward the page's query string so the mock can override the
   // config (e.g. ?weapon=shotgun&weather=fog). The real server ignores it.
-  const qs = import.meta.env.DEV && typeof window !== 'undefined' ? window.location.search : '';
+  const qs =
+    import.meta.env.DEV && typeof window !== 'undefined'
+      ? window.location.search
+      : '';
   const res = await fetch(`/api/daily${qs}`);
   if (!res.ok) throw new Error(`daily ${res.status}`);
   return (await res.json()) as DailyResponse;
@@ -48,7 +51,10 @@ export async function shareToComment(): Promise<ShareCommentResponse> {
   return (await res.json()) as ShareCommentResponse;
 }
 
-export async function submitPick(slot: PickSlot, value: string): Promise<PickResponse> {
+export async function submitPick(
+  slot: PickSlot,
+  value: string
+): Promise<PickResponse> {
   const res = await fetch('/api/pick', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

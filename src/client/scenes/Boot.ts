@@ -1,4 +1,5 @@
 import { Scene } from 'phaser';
+import { TITLE_TEXTURES, buildTitleArt } from '../assets';
 
 export class Boot extends Scene {
   constructor() {
@@ -6,10 +7,16 @@ export class Boot extends Scene {
   }
 
   preload() {
-    //  The Boot Scene is typically used to load in any assets for the Preloader, such as a game logo or background.
-    //  The smaller the file size of the assets, the better, as the Boot Scene itself has no preloader.
-
-    this.load.image('background', '../assets/bg.png');
+    // Boot has no loading UI of its own, so it may only load what the Title screen
+    // needs to draw its first frame: eight 16px tiles (dirt + hero zombie). The
+    // ~500KB of game art and audio loads later, in a Preloader that runs behind
+    // the visible title screen.
+    //
+    // (This used to load bg.png -- 300KB -- as texture 'background', which nothing
+    // ever drew. The only 'background' in use is the Tutorial's music, a separate
+    // key in the audio cache. Dropping it is most of why Boot is now instant.)
+    this.load.setPath('../assets/game');
+    for (const k of TITLE_TEXTURES) this.load.image(k, `${k}.png`);
   }
 
   create() {
@@ -18,7 +25,11 @@ export class Boot extends Scene {
     // positioned with a fallback and never corrects itself). A timeout makes sure a
     // slow or failed font load can never block the game from starting.
     const start = (): void => {
-      this.scene.start('Preloader');
+      buildTitleArt(this);
+      // Preloader pulls the rest in the background with no UI; Title is up front
+      // and gates its PLAY button until Preloader signals ASSETS_READY.
+      this.scene.launch('Preloader');
+      this.scene.start('Title');
     };
     if (typeof FontFace === 'undefined' || typeof document === 'undefined') {
       start();

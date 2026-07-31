@@ -1,212 +1,46 @@
 import { Hono } from 'hono';
 import { redis, reddit, context } from '@devvit/web/server';
 import {
-  DEFAULT_CONFIG,
-  type DailyConfig,
+  type ApiError,
   type DailyResponse,
   type LeaderEntry,
+  MAX_RUN_SECONDS,
+  PICK_SLOTS,
   type PickResponse,
   type PickSlot,
-  PICK_SLOTS,
+  type RunStartResponse,
   SLOT_IDS,
   type ScoreResponse,
   type ShareCommentResponse,
-  WEAPON_IDS,
-  WEATHER_IDS,
-  FIRE_DIR_IDS,
-  HEALTH_IDS,
-  type ApiError,
-  type RunStartResponse,
-  MAX_RUN_SECONDS,
   ZOMBIE_POINTS_MAX,
-  maxSpawnedBy,
-  dayIndexAt,
   dayNumberFor,
+  maxSpawnedBy,
 } from '../../shared/api';
+import { buildBrag } from '../core/brag';
+import { configForDay } from '../core/dailyConfig';
+import { dateKeyFor, dayIndexNow } from '../core/day';
+import {
+  KEEP_SECONDS,
+  lbKey,
+  playedKey,
+  picksKey,
+  runKey,
+  sharedKey,
+} from '../core/keys';
+import {
+  rankFromAsc,
+  readRunStats,
+  recordRun,
+  standingFor,
+} from '../core/leaderboard';
+import { commitPick, parseReservation, reserveSlot } from '../core/picks';
 
 export const api = new Hono();
 
-/* ----------------------------- date helpers ---------------------------- */
-
-const DAY_MS = 86_400_000;
-// keep leaderboards/picks ~4 days
-const KEEP_SECONDS = 60 * 60 * 24 * 4;
-// latency cushion when verifying run time vs wall-clock
+// Latency cushion when verifying run time vs wall-clock.
 const RUN_SLACK_SECONDS = 8;
-// cap when no verifiable run-start exists (anti time-inflation)
+// Cap when no verifiable run-start exists (anti time-inflation).
 const RUN_GRACE_SECONDS = 30;
-
-const dayIndexNow = (): number => dayIndexAt(Date.now());
-const dateKeyFor = (dayIndex: number): string =>
-  new Date(dayIndex * DAY_MS).toISOString().slice(0, 10);
-const lbKey = (dateKey: string): string => `lb:${dateKey}`;
-// per-user kills/time for the run
-const statsKey = (dateKey: string): string => `stats:${dateKey}`;
-const picksKey = (dateKey: string): string => `picks:${dateKey}`;
-const runKey = (dateKey: string, user: string): string =>
-  `run:${dateKey}:${user}`;
-// users who already bragged today
-const sharedKey = (dateKey: string): string => `shared:${dateKey}`;
-// atomic one-submit-per-day gate
-const playedKey = (dateKey: string): string => `played:${dateKey}`;
-
-/* ------------------------- seeded daily config ------------------------- */
-
-// Deterministic PRNG so every player gets the SAME config for a given day.
-const mulberry32 = (seed: number): (() => number) => {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-};
-
-const seededConfig = (dayIndex: number): DailyConfig => {
-  const rng = mulberry32(dayIndex + 1);
-  const pick = <T>(list: T[], fallback: T): T =>
-    list[Math.floor(rng() * list.length)] ?? fallback;
-  return {
-    weapon: pick(WEAPON_IDS, DEFAULT_CONFIG.weapon),
-    weather: pick(WEATHER_IDS, DEFAULT_CONFIG.weather),
-    fireDir: pick(FIRE_DIR_IDS, DEFAULT_CONFIG.fireDir),
-    health: pick(HEALTH_IDS, DEFAULT_CONFIG.health),
-  };
-};
-
-// Today's final config = the seeded config, with any slots that yesterday's
-// winners claimed overridden by their picks.
-const configForDay = async (
-  dayIndex: number
-): Promise<{
-  config: DailyConfig;
-  pickedBy: Partial<Record<PickSlot, string>>;
-}> => {
-  const config = seededConfig(dayIndex);
-  const pickedBy: Partial<Record<PickSlot, string>> = {};
-  const raw = await redis.hGetAll(picksKey(dateKeyFor(dayIndex)));
-  for (const slot of PICK_SLOTS) {
-    const stored = raw[slot];
-    if (!stored) continue;
-    try {
-      const parsed = JSON.parse(stored) as { value?: string; by?: string };
-      if (parsed.value && SLOT_IDS[slot].includes(parsed.value)) {
-        // validated against SLOT_IDS above
-        config[slot] = parsed.value as never;
-        if (parsed.by) pickedBy[slot] = parsed.by;
-      }
-    } catch {
-      // ignore malformed pick entries
-    }
-  }
-  return { config, pickedBy };
-};
-
-// Leaderboard rank is 1-based, 1 = highest score. zRank is ascending (0 = lowest).
-const rankFromAsc = (total: number, asc: number | undefined): number =>
-  asc === undefined ? total : total - asc;
-
-/* --------------------------- winner slot reservation ------------------------ */
-
-const shuffle = <T>(arr: readonly T[]): T[] => {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = a[i] as T;
-    a[i] = a[j] as T;
-    a[j] = tmp;
-  }
-  return a;
-};
-
-// Atomically reserve a tomorrow-modifier slot for a winner (or reuse the one they
-// already hold). A reservation is a pending entry { by, at } with no value yet --
-// `/pick` commits the value, and the sweep finalizes lapsed ones. `hSetNX` makes
-// the claim atomic, so two simultaneous winners can never grab the same slot, and
-// the earlier winner keeps theirs even if beaten a moment later. Returns the slot,
-// or undefined if every slot is already taken or they've already picked theirs.
-const reserveSlot = async (
-  tomorrowKey: string,
-  username: string
-): Promise<PickSlot | undefined> => {
-  const key = picksKey(tomorrowKey);
-  const existing = await redis.hGetAll(key);
-
-  // Already hold one? Reuse it (they may have hit #1 more than once today). If it's
-  // already been picked (has a value), there's nothing left to choose.
-  for (const slot of PICK_SLOTS) {
-    const raw = existing[slot];
-    if (!raw) continue;
-    try {
-      const r = JSON.parse(raw) as { by?: string; value?: string };
-      if (r.by === username) return r.value ? undefined : slot;
-    } catch {
-      // ignore malformed entry
-    }
-  }
-
-  // Otherwise claim a free slot atomically (random order so it isn't always the same).
-  const now = Date.now();
-  for (const slot of shuffle(PICK_SLOTS)) {
-    // taken by someone else
-    if (existing[slot]) continue;
-    const claimed = await redis.hSetNX(
-      key,
-      slot,
-      JSON.stringify({ by: username, at: now })
-    );
-    if (claimed === 1) {
-      await redis.expire(key, KEEP_SECONDS);
-      return slot;
-    }
-  }
-  return undefined;
-};
-
-/* --------------------------- share-to-comment -------------------------- */
-
-// Human-readable names for the day's twist in the brag comment.
-const WEAPON_LABEL: Record<string, string> = {
-  pistol: 'Pistol',
-  railgun: 'Railgun',
-  shotgun: 'Shotgun',
-  machinegun: 'Machine Gun',
-};
-const WEATHER_LABEL: Record<string, string> = {
-  clear: 'Clear skies',
-  rain: 'Rain',
-  fog: 'Fog',
-};
-
-const fmtTime = (sec: number): string =>
-  `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
-
-// The comment body. Reddit renders markdown from the `text` field, so **bold** and
-// blank-line paragraph breaks work. Built only from validated server-side values.
-const buildBrag = (d: {
-  dayNumber: number;
-  rank: number;
-  total: number;
-  score: number;
-  kills: number;
-  timeSec: number;
-  config: DailyConfig;
-}): string => {
-  const twist = `${WEAPON_LABEL[d.config.weapon] ?? d.config.weapon} + ${
-    WEATHER_LABEL[d.config.weather] ?? d.config.weather
-  }`;
-  const lines = [
-    `☠️ **The Daily Zomble — Day ${d.dayNumber}**`,
-    `🌍 Rank **#${d.rank}** of ${d.total}`,
-    `⭐ Score ${d.score}  ·  💀 ${d.kills} kills  ·  ⏱️ ${fmtTime(d.timeSec)} survived`,
-    `🎲 Today's twist: ${twist}`,
-    d.rank === 1
-      ? `👑 I'm **#1** today — so I get to set one of tomorrow's modifiers. Good luck.`
-      : `Think you can beat my rank? Survive today's swarm. 🧟`,
-  ];
-  return lines.join('\n\n');
-};
 
 /* -------------------------------- routes ------------------------------- */
 
@@ -232,26 +66,14 @@ api.get('/daily', async (c) => {
   let yourKills: number | undefined;
   let yourTimeSec: number | undefined;
   if (username) {
-    const score = await redis.zScore(key, username);
-    if (score !== undefined) {
-      yourScore = score;
-      yourRank = rankFromAsc(total, await redis.zRank(key, username));
+    const standing = await standingFor(dateKey, username);
+    if (standing) {
+      yourScore = standing.score;
+      yourRank = standing.rank;
       // Kills/time stored at submit so a returning player sees the full stat block.
-      const raw = await redis.hGet(statsKey(dateKey), username);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw) as {
-            kills?: number;
-            timeSec?: number;
-          };
-          yourKills =
-            typeof parsed.kills === 'number' ? parsed.kills : undefined;
-          yourTimeSec =
-            typeof parsed.timeSec === 'number' ? parsed.timeSec : undefined;
-        } catch {
-          // ignore malformed stats
-        }
-      }
+      const stats = await readRunStats(dateKey, username);
+      yourKills = stats.kills;
+      yourTimeSec = stats.timeSec;
     }
   }
 
@@ -310,7 +132,6 @@ api.post('/score', async (c) => {
   // both pass the check and double-add / overwrite the kept score.
   const firstSubmit = await redis.hSetNX(playedKey(dateKey), username, '1');
   if (firstSubmit === 0) {
-    const existing = await redis.zScore(key, username);
     // Self-heal a divergence: the gate is set but NO leaderboard score exists. That
     // means a prior submit stamped the gate then died before recording (or the two
     // keys were partially cleared). Without this, `/daily` reports alreadyPlayed=false
@@ -319,15 +140,14 @@ api.post('/score', async (c) => {
     // one-play rule as before; otherwise fall through and record this run. A concurrent
     // second write can't farm score: the run-start token is one-shot (consumed below),
     // so the later request is clamped to RUN_GRACE_SECONDS.
-    if (existing !== undefined) {
-      const total = await redis.zCard(key);
-      const rank = rankFromAsc(total, await redis.zRank(key, username));
+    const standing = await standingFor(dateKey, username);
+    if (standing) {
       const body: ScoreResponse = {
-        rank,
-        total,
-        score: existing,
+        rank: standing.rank,
+        total: standing.total,
+        score: standing.score,
         alreadyPlayed: true,
-        isTop: rank === 1,
+        isTop: standing.rank === 1,
         canPick: false,
       };
       return c.json(body);
@@ -355,13 +175,7 @@ api.post('/score', async (c) => {
   // ...and the score can't exceed (every kill worth the max) + the survival bonus.
   const score = clampInt(raw.score, 0, kills * ZOMBIE_POINTS_MAX + timeSec);
 
-  await redis.zAdd(key, { member: username, score });
-  await redis.expire(key, KEEP_SECONDS);
-  // Persist the clamped kills/time so a returning player gets the full stat block.
-  await redis.hSet(statsKey(dateKey), {
-    [username]: JSON.stringify({ kills, timeSec }),
-  });
-  await redis.expire(statsKey(dateKey), KEEP_SECONDS);
+  await recordRun(dateKey, username, score, { kills, timeSec });
 
   const total = await redis.zCard(key);
   const rank = rankFromAsc(total, await redis.zRank(key, username));
@@ -410,24 +224,21 @@ api.post('/pick', async (c) => {
     return c.json<PickResponse>({ ok: false, message: 'Invalid pick.' }, 400);
   }
 
-  const dayIndex = dayIndexNow();
-  const tomorrow = picksKey(dateKeyFor(dayIndex + 1));
+  const tomorrowKey = dateKeyFor(dayIndexNow() + 1);
 
   // Authorize by RESERVATION (not by being the live #1): the winner reserved this
   // slot at score time and owns it for the window, even if they've since been
   // beaten. We never re-check the leaderboard here, so a fresh high score can't
   // strip a winner who's mid-selection.
-  const stored = await redis.hGet(tomorrow, slot);
+  const stored = await redis.hGet(picksKey(tomorrowKey), slot);
   if (!stored) {
     return c.json<PickResponse>(
       { ok: false, message: 'That slot isn’t reserved for you.' },
       403
     );
   }
-  let res: { by?: string; at?: number; value?: string };
-  try {
-    res = JSON.parse(stored) as { by?: string; at?: number; value?: string };
-  } catch {
+  const res = parseReservation(stored);
+  if (!res) {
     return c.json<PickResponse>({ ok: false, message: 'Pick error.' }, 400);
   }
   if (res.by !== username) {
@@ -441,11 +252,7 @@ api.post('/pick', async (c) => {
     return c.json<PickResponse>({ ok: true });
   }
 
-  // Commit the chosen value, keeping the original reservation timestamp.
-  await redis.hSet(tomorrow, {
-    [slot]: JSON.stringify({ by: username, at: res.at ?? Date.now(), value }),
-  });
-  await redis.expire(tomorrow, KEEP_SECONDS);
+  await commitPick(tomorrowKey, slot, { by: username, at: res.at, value });
   return c.json<PickResponse>({ ok: true });
 });
 
@@ -475,12 +282,11 @@ api.post('/share', async (c) => {
 
   const dayIndex = dayIndexNow();
   const dateKey = dateKeyFor(dayIndex);
-  const key = lbKey(dateKey);
 
   // Authoritative standing -- only ranked runs have one. Practice has nothing
   // official to brag about (the client copies a shareable block for that instead).
-  const score = await redis.zScore(key, username);
-  if (score === undefined) {
+  const standing = await standingFor(dateKey, username);
+  if (!standing) {
     return c.json<ShareCommentResponse>(
       {
         ok: false,
@@ -490,21 +296,8 @@ api.post('/share', async (c) => {
       400
     );
   }
-  const total = await redis.zCard(key);
-  const rank = rankFromAsc(total, await redis.zRank(key, username));
 
-  let kills = 0;
-  let timeSec = 0;
-  const rawStats = await redis.hGet(statsKey(dateKey), username);
-  if (rawStats) {
-    try {
-      const p = JSON.parse(rawStats) as { kills?: number; timeSec?: number };
-      kills = typeof p.kills === 'number' ? p.kills : 0;
-      timeSec = typeof p.timeSec === 'number' ? p.timeSec : 0;
-    } catch {
-      // ignore malformed stats
-    }
-  }
+  const stats = await readRunStats(dateKey, username);
 
   // One brag per user per day.
   const shared = sharedKey(dateKey);
@@ -515,11 +308,11 @@ api.post('/share', async (c) => {
   const { config } = await configForDay(dayIndex);
   const text = buildBrag({
     dayNumber: dayNumberFor(dayIndex),
-    rank,
-    total,
-    score,
-    kills,
-    timeSec,
+    rank: standing.rank,
+    total: standing.total,
+    score: standing.score,
+    kills: stats.kills ?? 0,
+    timeSec: stats.timeSec ?? 0,
     config,
   });
 

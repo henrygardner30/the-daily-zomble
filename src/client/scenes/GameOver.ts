@@ -1,11 +1,25 @@
-import { Scene, GameObjects } from 'phaser';
+import type { GameObjects } from 'phaser';
 import * as Phaser from 'phaser';
 import { showToast, context } from '@devvit/web/client';
 import { submitPick, shareToComment } from '../net';
 import type { DailyResponse, PickSlot, ScoreResponse } from '../../shared/api';
 import { SLOT_IDS, PICK_AUTOPICK_SECONDS } from '../../shared/api';
 import { WEAPONS, WEATHER_NAMES, FIRE_DIRS, HEALTH_NAMES } from '../modifiers';
-import { TEXT_RES, RS, px } from '../ui';
+import {
+  TEXT_RES,
+  RS,
+  px,
+  BAR_SHORT,
+  BTN_RED,
+  Backdrop,
+  BottomButton,
+  MenuScene,
+  drawPill,
+} from '../ui';
+import type { Overlay } from '../ui/Overlay';
+import { openNoPickModal, openPickModal } from '../ui/PickModal';
+import { openSharePopup } from '../ui/SharePopup';
+import { stompIn } from '../ui/effects';
 
 type GameOverData = {
   score?: number;
@@ -30,20 +44,13 @@ const SLOT_LABELS: Record<PickSlot, string> = {
   health: 'Health',
 };
 
-// Matte red, matching the Title/Tutorial CTAs.
-const BTN_RED = 0xb02a2a;
-const BTN_RED_DOWN = 0x8f2020;
-
 type StatRef = { label: GameObjects.Text; value: GameObjects.Text };
 
-export class GameOver extends Scene {
+export class GameOver extends MenuScene {
   private payload: GameOverData = {};
 
   // Backdrop (same look as the Title screen).
-  private floor!: GameObjects.TileSprite;
-  private overlay!: GameObjects.Rectangle;
-  private glow!: GameObjects.Image;
-  private vignette!: GameObjects.Image;
+  private backdrop!: Backdrop;
 
   private title!: GameObjects.Text;
   private rankBox!: GameObjects.Graphics;
@@ -65,8 +72,7 @@ export class GameOver extends Scene {
     h: number;
     sw: number;
   };
-  private shareBg!: GameObjects.Rectangle;
-  private shareLabel!: GameObjects.Text;
+  private shareBtn!: BottomButton;
   // guards against double-tapping SHARE mid-request
   private sharing = false;
   // the transient note above the SHARE button
@@ -74,12 +80,11 @@ export class GameOver extends Scene {
 
   // Pick popup
   private picked = false;
-  private popupObjs: GameObjects.GameObject[] = [];
-  private popupTweens: Phaser.Tweens.Tween[] = [];
+  private pickPopup: Overlay | null = null;
   // the field a #1 winner gets to set
   private assignedSlot?: PickSlot | undefined;
-  // the SHARE confirm popup's objects
-  private sharePopup: GameObjects.GameObject[] = [];
+  // the SHARE confirm popup
+  private sharePopup: Overlay | null = null;
 
   constructor() {
     super('GameOver');
@@ -90,21 +95,20 @@ export class GameOver extends Scene {
     this.stats = [];
     this.chooseBtn = undefined;
     this.picked = false;
-    this.popupObjs = [];
-    this.popupTweens = [];
+    this.pickPopup = null;
     this.assignedSlot = undefined;
-    this.sharePopup = [];
+    this.sharePopup = null;
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#0b0d11');
-    this.makeTextures();
+    this.initPage();
     this.build();
-    this.layout(this.scale.width, this.scale.height);
-    this.scale.on('resize', (s: Phaser.Structs.Size) =>
-      this.layout(s.width, s.height)
+    this.wireLayout();
+    // Slam the title in, then each stat with a slower beat between them.
+    stompIn(this, this.title);
+    this.stats.forEach((st, i) =>
+      stompIn(this, st.value, 450 + i * 520, i === this.stats.length - 1)
     );
-    this.stompSequence();
 
     // Winner? The SERVER reserved a slot for them; celebrate and let them set it.
     if (
@@ -128,7 +132,7 @@ export class GameOver extends Scene {
       });
 
       this.time.delayedCall(2200, () => {
-        if (!this.picked && this.popupObjs.length === 0) this.openChoose();
+        if (!this.picked && !this.pickPopup) this.openChoose();
       });
       this.time.delayedCall(PICK_AUTOPICK_SECONDS * 1000, () =>
         this.autoPickIfNeeded(true)
@@ -143,7 +147,7 @@ export class GameOver extends Scene {
       // claimed by earlier winners -- there's nothing left for them to set. Still
       // celebrate the high score and reassure them their name sticks on the homepage.
       this.time.delayedCall(2200, () => {
-        if (this.popupObjs.length === 0) this.openTopNoPick();
+        if (!this.pickPopup) this.openTopNoPick();
       });
     }
   }
@@ -168,39 +172,20 @@ export class GameOver extends Scene {
       .setBackgroundColor('#3a2a14')
       .setColor('#ffd24a');
     this.chooseBtn?.disableInteractive();
-    if (this.popupObjs.length) this.closeChoose();
+    this.closeChoose();
   }
 
   private build(): void {
     const d = this.payload;
     const result = d.result ?? null;
 
-    // Backdrop: dirt + dark overlay + warm glow + vignette (Title look).
-    this.floor = this.add
-      .tileSprite(0, 0, 10, 10, 'floorpatch')
-      .setOrigin(0, 0)
-      .setTileScale(3 * RS)
-      .setDepth(-20);
-    this.overlay = this.add
-      .rectangle(0, 0, 10, 10, 0x05070a, 0.5)
-      .setOrigin(0, 0)
-      .setDepth(-19);
-    this.glow = this.add
-      .image(0, 0, 'go_glow')
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(-10);
-    this.tweens.add({
-      targets: this.glow,
-      alpha: { from: 0.55, to: 0.85 },
-      scale: 1.06,
-      duration: 1700,
-      yoyo: true,
-      repeat: -1,
+    // Backdrop: dirt + dark overlay + warm glow + vignette (Title look). The
+    // vignette sits BELOW the stat stack here so the numbers stay bright.
+    this.backdrop = new Backdrop(this, {
+      overlayAlpha: 0.5,
+      glow: { alphaTo: 0.85, scale: 1.06, duration: 1700 },
+      vignetteDepth: -5,
     });
-    this.vignette = this.add
-      .image(0, 0, 'go_vignette')
-      .setOrigin(0, 0)
-      .setDepth(-5);
 
     this.title = this.text('YOU DIED', 52, '#ff3b3b', 'Titan One').setDepth(2);
     this.title.setStroke('#240606', 7);
@@ -284,65 +269,17 @@ export class GameOver extends Scene {
       this.scene.start('PracticeSetup');
     });
 
-    this.shareBg = this.add
-      .rectangle(0, 0, 10, 10, BTN_RED)
-      .setOrigin(0, 0)
-      .setDepth(2)
-      .setInteractive({ useHandCursor: true });
-    this.shareLabel = this.text('SHARE', 30, '#fff5f5', 'Titan One').setDepth(
-      2
-    );
-    this.shareBg.on('pointerover', () =>
-      this.shareBg.setFillStyle(BTN_RED_DOWN)
-    );
-    this.shareBg.on('pointerout', () => this.shareBg.setFillStyle(BTN_RED));
-    this.shareBg.on('pointerdown', () =>
-      this.shareBg.setFillStyle(BTN_RED_DOWN)
-    );
-    // Open on pointerUP, not down: opening the popup on pointerdown means the
+    // Opens on pointerUP, not down: opening the popup on pointerdown means the
     // release of that same tap lands on the freshly-created backdrop and closes it
     // (so it only showed while held). Firing on up consumes the release here.
-    this.shareBg.on('pointerup', () => {
-      this.shareBg.setFillStyle(BTN_RED);
-      this.share();
-    });
-    this.tweens.add({
-      targets: this.shareLabel,
-      scale: 1.05,
-      duration: 760,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
-    });
-  }
-
-  /* ----------------------------- animation ------------------------------- */
-
-  private stompSequence(): void {
-    this.stomp(this.title, 0);
-    // Slower beat between each stat word.
-    this.stats.forEach((s, i) =>
-      this.stomp(s.value, 450 + i * 520, i === this.stats.length - 1)
-    );
-  }
-
-  // Slam a text down from above with a Back overshoot (the "stamp").
-  private stomp(t: GameObjects.Text, delay: number, shake = false): void {
-    const homeY = t.y;
-    t.setScale(1.6)
-      .setAlpha(0)
-      .setY(homeY - 28);
-    this.tweens.add({
-      targets: t,
-      scale: 1,
-      alpha: 1,
-      y: homeY,
-      duration: 380,
-      delay,
-      ease: 'Back.easeOut',
-      onComplete: () => {
-        if (shake) this.cameras.main.shake(150, 0.006);
-      },
+    this.shareBtn = new BottomButton(this, {
+      label: 'SHARE',
+      trigger: 'up',
+      sizing: BAR_SHORT,
+      depth: 2,
+      labelDepth: 2,
+      pulse: { scale: 1.05, duration: 760 },
+      onPress: () => this.share(),
     });
   }
 
@@ -350,296 +287,32 @@ export class GameOver extends Scene {
 
   // The winner is GIVEN a random available field; they CHOOSE its value here.
   private openChoose(): void {
-    if (this.picked || this.popupObjs.length) return;
-    const W = this.scale.width;
-    const H = this.scale.height;
+    if (this.picked || this.pickPopup) return;
     const slot = this.assignedSlot ?? 'weapon';
-    const values = SLOT_IDS[slot];
-    let selected = 0;
-
-    const overlay = this.add
-      .rectangle(0, 0, W, H, 0x000000, 0.78)
-      .setOrigin(0, 0)
-      .setDepth(100)
-      .setInteractive();
-    const panelW = Math.min(W * 0.88, px(440));
-    const panelH = Math.min(H * 0.74, px(540));
-    const panelX = W / 2 - panelW / 2;
-    const py = H / 2 - panelH / 2;
-    const panel = this.add.graphics().setDepth(101);
-    panel
-      .fillStyle(0x140a0a, 0.98)
-      .fillRoundedRect(panelX, py, panelW, panelH, px(18));
-    panel
-      .lineStyle(px(3), 0xffd24a, 0.9)
-      .strokeRoundedRect(panelX, py, panelW, panelH, px(18));
-
-    // Skip/close (they can dismiss; a random value is claimed for them on exit).
-    const closeBtn = this.text('✕', px(18), '#9a8a8a', 'Titan One')
-      .setDepth(102)
-      .setPosition(panelX + panelW - px(24), py + px(22))
-      .setInteractive({ useHandCursor: true });
-    closeBtn.on('pointerdown', () => this.closeChoose());
-
-    // --- Celebratory headline with an effect (glow + pop + pulse + shimmer). ---
-    const cg = this.add
-      .image(W / 2, py + px(56), 'go_glow')
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(101)
-      .setDisplaySize(panelW * 1.1, px(170))
-      .setAlpha(0.45);
-    this.popupTweens.push(
-      this.tweens.add({
-        targets: cg,
-        alpha: 0.8,
-        duration: 820,
-        yoyo: true,
-        repeat: -1,
-      })
-    );
-
-    const congrats = this.text(
-      'NEW DAILY HIGH SCORE!',
-      px(24),
-      '#ffd24a',
-      'Titan One'
-    )
-      .setDepth(102)
-      .setPosition(W / 2, py + px(46));
-
-    congrats.setScale(0.4).setAlpha(0);
-    this.popupTweens.push(
-      this.tweens.add({
-        targets: congrats,
-        scale: 1,
-        alpha: 1,
-        duration: 440,
-        ease: 'Back.easeOut',
-        onComplete: () => {
-          this.popupTweens.push(
-            this.tweens.add({
-              targets: congrats,
-              scale: 1.06,
-              duration: 720,
-              yoyo: true,
-              repeat: -1,
-              ease: 'Sine.easeInOut',
-            })
-          );
-        },
-      })
-    );
-    // Gold <-> white shimmer.
-    const gold = Phaser.Display.Color.IntegerToColor(0xffd24a);
-    const white = Phaser.Display.Color.IntegerToColor(0xffffff);
-    const sh = { t: 0 };
-    this.popupTweens.push(
-      this.tweens.add({
-        targets: sh,
-        t: 1,
-        duration: 620,
-        yoyo: true,
-        repeat: -1,
-        onUpdate: () => {
-          if (!congrats.active) return;
-          const c = Phaser.Display.Color.Interpolate.ColorWithColor(
-            gold,
-            white,
-            100,
-            sh.t * 100
-          );
-          congrats.setTint(Phaser.Display.Color.GetColor(c.r, c.g, c.b));
-        },
-      })
-    );
-
-    const fieldT = this.text(
-      `SET THE  ${SLOT_LABELS[slot].toUpperCase()} FOR TOMORROW:`,
-      px(17),
-      '#ff7a7a',
-      'Titan One'
-    )
-      .setDepth(102)
-      .setPosition(W / 2, py + px(86));
-
-    // Tappable option list.
-    const sel = this.add.graphics().setDepth(101);
-    const listTop = py + px(110);
-    const rowH = Math.min(
-      px(44),
-      (panelH - (listTop - py) - px(64)) / values.length
-    );
-    const rowY = (i: number) => listTop + rowH / 2 + i * rowH;
-    const drawSel = () => {
-      sel.clear();
-      sel
-        .fillStyle(0x3a2410, 0.95)
-        .fillRoundedRect(
-          W / 2 - panelW * 0.4,
-          rowY(selected) - rowH / 2 + px(2),
-          panelW * 0.8,
-          rowH - px(4),
-          px(8)
-        );
-      sel
-        .lineStyle(px(2), 0xffd24a, 0.95)
-        .strokeRoundedRect(
-          W / 2 - panelW * 0.4,
-          rowY(selected) - rowH / 2 + px(2),
-          panelW * 0.8,
-          rowH - px(4),
-          px(8)
-        );
-    };
-    const rows: GameObjects.Text[] = [];
-    values.forEach((id, i) => {
-      const row = this.add
-        .text(W / 2, rowY(i), NAMES[id] ?? id, {
-          fontFamily: 'Titan One',
-          fontSize: `${px(22)}px`,
-          color: '#e8eaed',
-          resolution: TEXT_RES,
-        })
-        .setOrigin(0.5)
-        .setDepth(102)
-        .setInteractive({ useHandCursor: true });
-      row.on('pointerdown', () => {
-        if (this.picked) return;
-        selected = i;
-        drawSel();
-      });
-      rows.push(row);
+    this.pickPopup = openPickModal(this, {
+      slotLabel: SLOT_LABELS[slot],
+      values: SLOT_IDS[slot],
+      labelFor: (id) => NAMES[id] ?? id,
+      isLocked: () => this.picked,
+      onLock: (value, lockBtn) => void this.lockIn(slot, value, lockBtn),
+      onClose: () => this.closeChoose(),
     });
-    drawSel();
-
-    const lockBtn = this.text('LOCK IN', px(22), '#160606', 'Titan One')
-      .setDepth(102)
-      .setPosition(W / 2, py + panelH - px(30))
-      .setPadding(px(26), px(12), px(26), px(12))
-      .setInteractive({ useHandCursor: true });
-    lockBtn.setBackgroundColor('#ffd24a');
-    lockBtn.on(
-      'pointerdown',
-      () => void this.lockIn(slot, values[selected] ?? '', lockBtn)
-    );
-
-    this.popupObjs = [
-      overlay,
-      panel,
-      closeBtn,
-      cg,
-      congrats,
-      fieldT,
-      sel,
-      ...rows,
-      lockBtn,
-    ];
   }
 
-  // #1, but every tomorrow-modifier slot was already claimed -> there's no pick to
-  // make. A short celebratory note: the high score still counts and their name will
-  // show on the homepage. Reuses popupObjs/popupTweens so closeChoose() cleans it up.
+  // #1, but every tomorrow-modifier slot was already claimed -> nothing to pick.
   private openTopNoPick(): void {
-    if (this.popupObjs.length) return;
-    const W = this.scale.width;
-    const H = this.scale.height;
+    if (this.pickPopup) return;
+    this.pickPopup = openNoPickModal(this, () => this.closeChoose());
+  }
 
-    const overlay = this.add
-      .rectangle(0, 0, W, H, 0x000000, 0.78)
-      .setOrigin(0, 0)
-      .setDepth(100)
-      .setInteractive();
-    const panelW = Math.min(W * 0.88, px(440));
-    const panelH = Math.min(H * 0.5, px(320));
-    const panelX = W / 2 - panelW / 2;
-    const panelY = H / 2 - panelH / 2;
-    const panel = this.add.graphics().setDepth(101);
-    panel
-      .fillStyle(0x140a0a, 0.98)
-      .fillRoundedRect(panelX, panelY, panelW, panelH, px(18));
-    panel
-      .lineStyle(px(3), 0xffd24a, 0.9)
-      .strokeRoundedRect(panelX, panelY, panelW, panelH, px(18));
+  private closeChoose(): void {
+    this.pickPopup?.destroy();
+    this.pickPopup = null;
+  }
 
-    // Celebratory glow behind the headline (same look as openChoose).
-    const cg = this.add
-      .image(W / 2, panelY + px(64), 'go_glow')
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(101)
-      .setDisplaySize(panelW * 1.1, px(170))
-      .setAlpha(0.45);
-    this.popupTweens.push(
-      this.tweens.add({
-        targets: cg,
-        alpha: 0.8,
-        duration: 820,
-        yoyo: true,
-        repeat: -1,
-      })
-    );
-
-    const congrats = this.text(
-      'NEW DAILY HIGH SCORE!',
-      px(24),
-      '#ffd24a',
-      'Titan One'
-    )
-      .setDepth(102)
-      .setPosition(W / 2, panelY + px(54));
-    congrats.setScale(0.4).setAlpha(0);
-    this.popupTweens.push(
-      this.tweens.add({
-        targets: congrats,
-        scale: 1,
-        alpha: 1,
-        duration: 440,
-        ease: 'Back.easeOut',
-        onComplete: () => {
-          this.popupTweens.push(
-            this.tweens.add({
-              targets: congrats,
-              scale: 1.06,
-              duration: 720,
-              yoyo: true,
-              repeat: -1,
-              ease: 'Sine.easeInOut',
-            })
-          );
-        },
-      })
-    );
-
-    // The note: all of tomorrow's twists are taken, but the score still stands.
-    const note = this.add
-      .text(
-        W / 2,
-        panelY + panelH * 0.5,
-        'All of tomorrow’s twists were already\nclaimed by earlier winners, but your\nname still lands on the homepage with\nthe high score.',
-        {
-          fontFamily: 'Titan One',
-          fontSize: `${px(16)}px`,
-          color: '#e8eaed',
-          align: 'center',
-          lineSpacing: px(6),
-          resolution: TEXT_RES,
-          wordWrap: { width: panelW - px(48) },
-        }
-      )
-      .setOrigin(0.5)
-      .setDepth(102);
-
-    const okBtn = this.text('NICE!', px(22), '#160606', 'Titan One')
-      .setDepth(102)
-      .setPosition(W / 2, panelY + panelH - px(30))
-      .setPadding(px(30), px(12), px(30), px(12))
-      .setInteractive({ useHandCursor: true });
-    okBtn.setBackgroundColor('#ffd24a');
-    okBtn.on('pointerdown', () => this.closeChoose());
-
-    // Tapping the dim backdrop also dismisses.
-    overlay.on('pointerup', () => this.closeChoose());
-
-    this.popupObjs = [overlay, panel, cg, congrats, note, okBtn];
+  private closeSharePopup(): void {
+    this.sharePopup?.destroy();
+    this.sharePopup = null;
   }
 
   private async lockIn(
@@ -670,13 +343,6 @@ export class GameOver extends Scene {
     }
   }
 
-  private closeChoose(): void {
-    for (const t of this.popupTweens) t.stop();
-    this.popupTweens = [];
-    for (const o of this.popupObjs) o.destroy();
-    this.popupObjs = [];
-  }
-
   private share(): void {
     // Ranked runs can brag in the comments, so show a small confirm popup -- we
     // never comment on the user's behalf without an explicit choice. Practice runs
@@ -686,145 +352,18 @@ export class GameOver extends Scene {
       void this.copyToClipboard(this.buildShareText());
       return;
     }
-    this.openSharePopup();
-  }
-
-  // Subtle confirm popup: "SHARE" title + two centered buttons (copy / comment).
-  private openSharePopup(): void {
-    if (this.sharePopup.length) return; // already open
-    const W = this.scale.width;
-    const H = this.scale.height;
-    const track = <T extends GameObjects.GameObject>(o: T): T => {
-      this.sharePopup.push(o);
-      return o;
-    };
-
-    // Dim, tap-to-dismiss backdrop (also blocks the screen behind while open).
-    const backdrop = track(
-      this.add
-        .rectangle(0, 0, W, H, 0x05070a, 0.66)
-        .setOrigin(0, 0)
-        .setDepth(200)
-        .setInteractive()
-    );
-    backdrop.on('pointerup', () => this.closeSharePopup());
-
-    // Panel.
-    const panelW = Math.min(W * 0.84, px(380));
-    const panelH = px(196);
-    const panelX = W / 2 - panelW / 2;
-    const panelY = H / 2 - panelH / 2;
-    track(this.add.graphics().setDepth(201))
-      .fillStyle(0x12161d, 0.98)
-      .fillRoundedRect(panelX, panelY, panelW, panelH, px(16))
-      .lineStyle(px(2), 0x3a4250, 1)
-      .strokeRoundedRect(panelX, panelY, panelW, panelH, px(16));
-    // Swallow taps on the panel itself so only the backdrop dismisses.
-    track(
-      this.add
-        .rectangle(panelX, panelY, panelW, panelH, 0x000000, 0)
-        .setOrigin(0, 0)
-        .setDepth(201)
-        .setInteractive()
-    );
-
-    // Title.
-    track(
-      this.text('SHARE', px(26), '#fff5f5', 'Titan One')
-        .setDepth(203)
-        .setPosition(W / 2, panelY + px(34))
-    );
-
-    // Explicit close (✕) for anyone who opened it but doesn't want to share.
-    const closeBtn = track(
-      this.text('✕', px(20), '#9aa3b0', 'Titan One')
-        .setDepth(203)
-        .setPosition(panelX + panelW - px(24), panelY + px(26))
-        .setInteractive({ useHandCursor: true })
-    );
-    closeBtn.on('pointerover', () => closeBtn.setColor('#ffffff'));
-    closeBtn.on('pointerout', () => closeBtn.setColor('#9aa3b0'));
-    closeBtn.on('pointerup', () => this.closeSharePopup());
-
-    // Two centered buttons.
-    const btnW = panelW - px(48);
-    const btnH = px(48);
-    const b1y = panelY + px(96);
-    const b2y = b1y + btnH + px(14);
-    this.makePopupButton(
-      'COPY STATS',
-      W / 2,
-      b1y,
-      btnW,
-      btnH,
-      0x2a3340,
-      0x3a4656,
-      track,
-      () => {
+    if (this.sharePopup) return;
+    this.sharePopup = openSharePopup(this, {
+      onCopy: () => {
         this.closeSharePopup();
         void this.copyToClipboard(this.buildShareText());
-      }
-    );
-    this.makePopupButton(
-      'SHARE IN COMMENTS',
-      W / 2,
-      b2y,
-      btnW,
-      btnH,
-      BTN_RED,
-      BTN_RED_DOWN,
-      track,
-      () => {
+      },
+      onComment: () => {
         this.closeSharePopup();
         this.doCommentShare();
-      }
-    );
-  }
-
-  private closeSharePopup(): void {
-    for (const o of this.sharePopup) o.destroy();
-    this.sharePopup = [];
-  }
-
-  // A rounded popup button: filled bg (with a hover shade) + centered label + an
-  // invisible hit zone (the rounded fill itself isn't directly interactive).
-  private makePopupButton(
-    label: string,
-    cx: number,
-    cy: number,
-    w: number,
-    h: number,
-    base: number,
-    hover: number,
-    track: <T extends GameObjects.GameObject>(o: T) => T,
-    onUp: () => void
-  ): void {
-    const g = track(this.add.graphics().setDepth(202));
-    const draw = (color: number): void => {
-      g.clear();
-      g.fillStyle(color, 1).fillRoundedRect(
-        cx - w / 2,
-        cy - h / 2,
-        w,
-        h,
-        px(10)
-      );
-    };
-    draw(base);
-    track(
-      this.text(label, px(16), '#fff5f5', 'Titan One')
-        .setDepth(203)
-        .setPosition(cx, cy)
-    );
-    const hit = track(
-      this.add
-        .rectangle(cx, cy, w, h, 0x000000, 0)
-        .setDepth(204)
-        .setInteractive({ useHandCursor: true })
-    );
-    hit.on('pointerover', () => draw(hover));
-    hit.on('pointerout', () => draw(base));
-    hit.on('pointerup', onUp);
+      },
+      onClose: () => this.closeSharePopup(),
+    });
   }
 
   // Post the player's result as a comment (loading note + graceful fallback).
@@ -961,53 +500,7 @@ export class GameOver extends Scene {
     });
   }
 
-  /* ----------------------------- textures -------------------------------- */
-
-  private makeTextures(): void {
-    if (!this.textures.exists('go_glow')) {
-      const c = this.textures.createCanvas('go_glow', 256, 256);
-      if (c) {
-        const g = c.context.createRadialGradient(128, 128, 8, 128, 128, 128);
-        g.addColorStop(0, 'rgba(255,140,48,0.55)');
-        g.addColorStop(0.6, 'rgba(200,70,30,0.18)');
-        g.addColorStop(1, 'rgba(200,70,30,0)');
-        c.context.fillStyle = g;
-        c.context.fillRect(0, 0, 256, 256);
-        c.refresh();
-      }
-    }
-    if (!this.textures.exists('go_vignette')) {
-      const c = this.textures.createCanvas('go_vignette', 256, 256);
-      if (c) {
-        const g = c.context.createRadialGradient(128, 128, 70, 128, 128, 150);
-        g.addColorStop(0, 'rgba(5,7,10,0)');
-        g.addColorStop(1, 'rgba(5,7,10,0.92)');
-        c.context.fillStyle = g;
-        c.context.fillRect(0, 0, 256, 256);
-        c.refresh();
-      }
-    }
-  }
-
   /* ------------------------------ layout --------------------------------- */
-
-  private text(
-    str: string,
-    size: number,
-    color: string,
-    family: string
-  ): GameObjects.Text {
-    return this.add
-      .text(0, 0, str, {
-        fontFamily: family,
-        fontSize: `${size}px`,
-        color,
-        align: 'center',
-        resolution: TEXT_RES,
-      })
-      .setOrigin(0.5)
-      .setData('size', size);
-  }
 
   // Redraw the PRACTICE pill (called on layout + hover). Geometry lives in
   // `againPill` so hover handlers can repaint without re-measuring.
@@ -1027,7 +520,7 @@ export class GameOver extends Scene {
     this.againBg.strokeRoundedRect(x, y, p.w, p.h, r);
   }
 
-  private layout(width: number, height: number): void {
+  protected override layout(width: number, height: number): void {
     this.cameras.resize(width, height);
     // Height-aware scale so wide-but-short desktop views don't oversize the fonts.
     // Fold RS into both the divisors and the result so `* s` sizes stay sharp on HiDPI.
@@ -1039,29 +532,15 @@ export class GameOver extends Scene {
       ) * RS;
 
     // Backdrop fills the screen; glow sits behind the stats.
-    this.floor.setSize(width, height);
-    this.overlay.setSize(width, height);
-    this.glow
-      .setPosition(width / 2, height * 0.5)
-      .setDisplaySize(
-        Math.max(width, height) * 1.1,
-        Math.max(width, height) * 1.1
-      );
-    this.vignette.setPosition(0, 0).setDisplaySize(width, height);
+    this.backdrop.resize(width, height);
+    this.backdrop.setGlow(
+      width / 2,
+      height * 0.5,
+      Math.max(width, height) * 1.1
+    );
 
     // Bottom buttons, pinned: share bar -> practice pill -> (choose btn).
-    const btnH = Phaser.Math.Clamp(height * 0.12, px(54), px(100));
-    const btnTop = height - btnH;
-    this.shareBg.setPosition(0, btnTop).setSize(width, btnH);
-    this.shareLabel
-      .setFontSize(
-        Phaser.Math.Clamp(
-          Math.min(width * 0.095, height * 0.067),
-          px(26),
-          px(50)
-        )
-      )
-      .setPosition(width / 2, btnTop + btnH / 2);
+    const btnTop = this.shareBtn.layout(width, height);
 
     const againY = btnTop - Phaser.Math.Clamp(height * 0.055, px(26), px(46));
     this.againLink.setFontSize(22 * s).setPosition(width / 2, againY);
@@ -1132,13 +611,10 @@ export class GameOver extends Scene {
     const rankCy = cur + ph / 2;
     this.rankLabel.setPosition(width / 2, rankCy);
     const pw = this.rankLabel.displayWidth + 28 * s * fit;
-    this.rankBox.clear();
-    this.rankBox
-      .fillStyle(0x2a1010, 0.92)
-      .fillRoundedRect(width / 2 - pw / 2, rankCy - ph / 2, pw, ph, ph / 2);
-    this.rankBox
-      .lineStyle(px(2), 0x6a2a2a, 1)
-      .strokeRoundedRect(width / 2 - pw / 2, rankCy - ph / 2, pw, ph, ph / 2);
+    drawPill(this.rankBox, width / 2, rankCy, pw, ph, {
+      fill: 0x2a1010,
+      stroke: 0x6a2a2a,
+    });
     cur += ph + rowGap * fit;
 
     this.stats.forEach((st) => {

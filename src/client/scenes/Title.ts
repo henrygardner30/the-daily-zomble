@@ -1,25 +1,30 @@
-import { Scene, GameObjects } from 'phaser';
+import type { GameObjects } from 'phaser';
 import * as Phaser from 'phaser';
 import { getDaily } from '../net';
 import { DEFAULT_CONFIG } from '../modifiers';
 import type { DailyResponse, ScoreResponse } from '../../shared/api';
-import { TEXT_RES, RS, px } from '../ui';
-
-// Matte (desaturated) red for the full-width bottom button (matches the Tutorial).
-const BTN_RED = 0xb02a2a;
-const BTN_RED_DOWN = 0x8f2020;
+import {
+  RS,
+  px,
+  BAR_SHORT,
+  BTN_RED,
+  BTN_WAITING,
+  Backdrop,
+  BottomButton,
+  MenuScene,
+  drawPill,
+} from '../ui';
+import { popIn, scaleIn } from '../ui/effects';
+import { ASSETS_READY } from '../assets';
 
 // In-view title/gate styled like a "wanted poster": tiled dirt + vignette, a big
 // lurching zombie lit by a fire glow, the title stomping in, live stat chips,
 // and one full-width PLAY button. No popout, no emojis.
-export class Title extends Scene {
+export class Title extends MenuScene {
   private daily: DailyResponse | null = null;
 
   // Backdrop
-  private floor!: GameObjects.TileSprite;
-  private overlay!: GameObjects.Rectangle;
-  private glow!: GameObjects.Image;
-  private vignette!: GameObjects.Image;
+  private backdrop!: Backdrop;
 
   // Hero
   private hero!: GameObjects.Sprite;
@@ -37,13 +42,15 @@ export class Title extends Scene {
   private leaderLabel!: GameObjects.Text;
 
   // CTA
-  private btnBg!: GameObjects.Rectangle;
-  private btnLabel!: GameObjects.Text;
+  private btn!: BottomButton;
 
   // Credits link (top-right corner) + the daily-reset note (in the chip stack).
   private creditsBtn!: GameObjects.Text;
   private creditsPill!: GameObjects.Graphics;
   private resetLabel!: GameObjects.Text;
+
+  // False until Preloader (running behind this screen) finishes the bulk load.
+  private assetsReady = false;
 
   constructor() {
     super('Title');
@@ -51,33 +58,18 @@ export class Title extends Scene {
 
   init(): void {
     this.daily = null;
+    this.assetsReady = false;
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#0b0d11');
-    this.makeTextures();
+    this.initPage();
 
-    // Backdrop: tiled dirt, darkened, with a warm glow + edge vignette.
-    this.floor = this.add
-      .tileSprite(0, 0, 10, 10, 'floorpatch')
-      .setOrigin(0, 0)
-      .setTileScale(3 * RS)
-      .setDepth(-20);
-    this.overlay = this.add
-      .rectangle(0, 0, 10, 10, 0x05070a, 0.5)
-      .setOrigin(0, 0)
-      .setDepth(-19);
-    this.glow = this.add
-      .image(0, 0, 'titleglow')
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(-10);
-    this.tweens.add({
-      targets: this.glow,
-      alpha: { from: 0.55, to: 0.9 },
-      scale: 1.08,
-      duration: 1600,
-      yoyo: true,
-      repeat: -1,
+    // Backdrop: tiled dirt, darkened, with a warm glow + edge vignette. The
+    // vignette sits ABOVE the hero here so the zombie's edges fall into shadow.
+    this.backdrop = new Backdrop(this, {
+      overlayAlpha: 0.5,
+      glow: { alphaTo: 0.9, scale: 1.08, duration: 1600 },
+      vignetteDepth: 5,
     });
 
     // Hero zombie: lurching with a slow sway.
@@ -93,12 +85,6 @@ export class Title extends Scene {
       repeat: -1,
       ease: 'Sine.easeInOut',
     });
-
-    // Vignette darkens the edges over everything but the text/UI.
-    this.vignette = this.add
-      .image(0, 0, 'titlevignette')
-      .setOrigin(0, 0)
-      .setDepth(5);
 
     // Title block (stomps in on load).
     this.titleTop = this.text('THE DAILY', 30, '#f3efe9', 'Titan One').setDepth(
@@ -127,36 +113,18 @@ export class Title extends Scene {
     this.leaderBox = this.add.graphics().setDepth(9);
     this.leaderLabel = this.text(' ', 16, '#ffd36b', 'Titan One').setDepth(10);
 
-    // Full-width matte-red CTA.
-    this.btnBg = this.add
-      .rectangle(0, 0, 10, 10, BTN_RED)
-      .setOrigin(0, 0)
-      .setDepth(20)
-      .setInteractive({ useHandCursor: true });
-    this.btnLabel = this.text(
-      'PLAY TODAY',
-      30,
-      '#fff5f5',
-      'Titan One'
-    ).setDepth(21);
-    this.btnBg.on('pointerover', () => this.btnBg.setFillStyle(BTN_RED_DOWN));
-    this.btnBg.on('pointerout', () => this.btnBg.setFillStyle(BTN_RED));
-    this.btnBg.on('pointerdown', () => this.btnBg.setFillStyle(BTN_RED_DOWN));
-    // Fire on pointerUP, not down: starting the next scene on pointerdown means the
-    // release of THIS tap lands on the next screen's bottom button (e.g. GameOver's
-    // SHARE, which is also pointerup) and triggers it. Completing the tap here first
-    // avoids that cross-scene carry-over.
-    this.btnBg.on('pointerup', () => {
-      this.btnBg.setFillStyle(BTN_RED);
-      this.onPlay();
-    });
-    this.tweens.add({
-      targets: this.btnLabel,
-      scale: 1.06,
-      duration: 720,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
+    // Full-width matte-red CTA. Fires on pointerUP, not down: starting the next
+    // scene on pointerdown means the release of THIS tap lands on the next
+    // screen's bottom button (e.g. GameOver's SHARE, which is also pointerup)
+    // and triggers it. Completing the tap here first avoids that carry-over.
+    this.btn = new BottomButton(this, {
+      label: 'PLAY TODAY',
+      trigger: 'up',
+      sizing: { ...BAR_SHORT, fontMax: 52 },
+      depth: 20,
+      labelDepth: 21,
+      pulse: { scale: 1.06, duration: 720 },
+      onPress: () => this.onPlay(),
     });
 
     // CREDITS link in the top-right corner.
@@ -181,13 +149,39 @@ export class Title extends Scene {
       'Titan One'
     ).setDepth(10);
 
-    this.layout(this.scale.width, this.scale.height);
-    this.scale.on('resize', (s: Phaser.Structs.Size) =>
-      this.layout(s.width, s.height)
-    );
+    this.watchAssets();
+
+    this.wireLayout();
 
     this.stompInTitle();
     void this.loadDaily();
+  }
+
+  // This screen is shown BEFORE the game's art and audio have loaded (that's the
+  // point -- no loading screen). PLAY has to stay inert until Preloader is done,
+  // or Tutorial/Game would start with missing textures.
+  private watchAssets(): void {
+    if (this.registry.get('assetsReady') === true) {
+      this.assetsReady = true;
+      return;
+    }
+    this.btn.setText('LOADING…');
+    this.btn.setRestColor(BTN_WAITING);
+
+    const onReady = (): void => {
+      this.assetsReady = true;
+      if (!this.btn.label.active) return;
+      this.btn.setText('PLAY TODAY');
+      this.btn.setRestColor(BTN_RED);
+      // The label changed width; re-run layout so it re-centres on the button.
+      this.relayout();
+    };
+    this.game.events.once(ASSETS_READY, onReady);
+    // game.events outlives this scene, so a Credits/Tutorial hop mid-load would
+    // otherwise leave a listener pointing at destroyed text.
+    this.events.once('shutdown', () =>
+      this.game.events.off(ASSETS_READY, onReady)
+    );
   }
 
   /* ------------------------------ data ---------------------------------- */
@@ -208,15 +202,17 @@ export class Title extends Scene {
         this.leaderLabel.setText('BE THE FIRST TO SURVIVE').setColor('#aab2bd');
       }
       this.popChips();
-      this.layout(this.scale.width, this.scale.height);
+      this.relayout();
     } catch {
       this.statsLabel.setText('OFFLINE   ·   PRACTICE');
       this.leaderLabel.setText(' ');
-      this.layout(this.scale.width, this.scale.height);
+      this.relayout();
     }
   }
 
   private onPlay(): void {
+    // Tapping through mid-load would start the game without its textures.
+    if (!this.assetsReady) return;
     if (this.daily) {
       // Already did today's ranked run -> jump straight to their result (YOU DIED
       // screen) with rank + practice, instead of a separate lobby.
@@ -256,96 +252,17 @@ export class Title extends Scene {
   /* ---------------------------- animation -------------------------------- */
 
   private stompInTitle(): void {
-    for (const t of [this.titleTop, this.titleMain, this.tagline]) {
-      const home = t.scale;
-      t.setScale(home * 1.7).setAlpha(0);
-      this.tweens.add({
-        targets: t,
-        scale: home,
-        alpha: 1,
-        duration: 420,
-        ease: 'Back.easeOut',
-      });
-    }
+    scaleIn(this, [this.titleTop, this.titleMain, this.tagline]);
   }
 
   private popChips(): void {
     // Only the centred labels -- the pill Graphics scale from their origin.
-    for (const o of [this.statsLabel, this.leaderLabel]) {
-      this.tweens.add({
-        targets: o,
-        scale: { from: 0.7, to: 1 },
-        duration: 260,
-        ease: 'Back.easeOut',
-      });
-    }
-  }
-
-  /* ----------------------------- textures -------------------------------- */
-
-  private makeTextures(): void {
-    if (!this.textures.exists('titleglow')) {
-      const c = this.textures.createCanvas('titleglow', 256, 256);
-      if (c) {
-        const g = c.context.createRadialGradient(128, 128, 8, 128, 128, 128);
-        g.addColorStop(0, 'rgba(255,140,48,0.55)');
-        g.addColorStop(0.6, 'rgba(200,70,30,0.18)');
-        g.addColorStop(1, 'rgba(200,70,30,0)');
-        c.context.fillStyle = g;
-        c.context.fillRect(0, 0, 256, 256);
-        c.refresh();
-      }
-    }
-    if (!this.textures.exists('titlevignette')) {
-      const c = this.textures.createCanvas('titlevignette', 256, 256);
-      if (c) {
-        const g = c.context.createRadialGradient(128, 128, 70, 128, 128, 150);
-        g.addColorStop(0, 'rgba(5,7,10,0)');
-        g.addColorStop(1, 'rgba(5,7,10,0.92)');
-        c.context.fillStyle = g;
-        c.context.fillRect(0, 0, 256, 256);
-        c.refresh();
-      }
-    }
-  }
-
-  /* ------------------------------ helpers -------------------------------- */
-
-  private text(
-    str: string,
-    size: number,
-    color: string,
-    family: string
-  ): GameObjects.Text {
-    return this.add
-      .text(0, 0, str, {
-        fontFamily: family,
-        fontSize: `${size}px`,
-        color,
-        align: 'center',
-        resolution: TEXT_RES,
-      })
-      .setOrigin(0.5)
-      .setData('size', size);
-  }
-
-  private pill(
-    box: GameObjects.Graphics,
-    cx: number,
-    cy: number,
-    w: number,
-    h: number
-  ): void {
-    box.clear();
-    box.fillStyle(0x11151c, 0.92);
-    box.fillRoundedRect(cx - w / 2, cy - h / 2, w, h, h / 2);
-    box.lineStyle(px(2), 0x3a4250, 1);
-    box.strokeRoundedRect(cx - w / 2, cy - h / 2, w, h, h / 2);
+    popIn(this, [this.statsLabel, this.leaderLabel]);
   }
 
   /* ------------------------------ layout --------------------------------- */
 
-  private layout(width: number, height: number): void {
+  protected override layout(width: number, height: number): void {
     this.cameras.resize(width, height);
     // Height-aware scale so wide-but-short desktop views don't oversize the fonts.
     // `s` folds in the render scale (RS): clamp in design/CSS units, then scale to
@@ -359,23 +276,10 @@ export class Title extends Scene {
     const cx = width / 2;
 
     // Backdrop fills the screen.
-    this.floor.setSize(width, height);
-    this.overlay.setSize(width, height);
-    this.vignette.setPosition(0, 0).setDisplaySize(width, height);
+    this.backdrop.resize(width, height);
 
     // Full-width PLAY button pinned to the bottom.
-    const btnH = Phaser.Math.Clamp(height * 0.12, px(54), px(100));
-    const btnTop = height - btnH;
-    this.btnBg.setPosition(0, btnTop).setSize(width, btnH);
-    this.btnLabel
-      .setFontSize(
-        Phaser.Math.Clamp(
-          Math.min(width * 0.095, height * 0.067),
-          px(26),
-          px(52)
-        )
-      )
-      .setPosition(cx, btnTop + btnH / 2);
+    const btnTop = this.btn.layout(width, height);
 
     // --- Title block: a fit-to-height stack in the top band so THE DAILY /
     // ZOMBLE / tagline never overlap on short (desktop) viewports. ---
@@ -436,7 +340,7 @@ export class Title extends Scene {
     // reset note (bottom, where CREDITS used to sit)
     const resetY = cyB - rh / 2;
     this.resetLabel.setOrigin(0.5).setPosition(cx, resetY);
-    this.pill(
+    drawPill(
       this.creditsPill,
       cx,
       resetY,
@@ -447,12 +351,12 @@ export class Title extends Scene {
     // leaderboard chip (#1 player name, centred)
     const leaderY = cyB - lh / 2;
     const lw = this.leaderLabel.displayWidth + padX * 2;
-    this.pill(this.leaderBox, cx, leaderY, lw, lh);
+    drawPill(this.leaderBox, cx, leaderY, lw, lh);
     this.leaderLabel.setOrigin(0.5).setPosition(cx, leaderY);
     cyB -= lh + chipGap;
     // stats chip (top)
     const statsY = cyB - sh / 2;
-    this.pill(
+    drawPill(
       this.statsBox,
       cx,
       statsY,
@@ -474,6 +378,6 @@ export class Title extends Scene {
     );
     const heroY = (heroTop + heroBottom) / 2;
     this.hero.setScale(heroH / 48).setPosition(cx, heroY);
-    this.glow.setPosition(cx, heroY).setDisplaySize(heroH * 2.4, heroH * 2.4);
+    this.backdrop.setGlow(cx, heroY, heroH * 2.4);
   }
 }

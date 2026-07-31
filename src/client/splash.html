@@ -10,27 +10,33 @@
     <title>The Daily Zomble</title>
   </head>
   <body class="app">
-    <div class="fog fog-left"></div>
-    <div class="fog fog-right"></div>
+    <!-- Mirrors the Phaser Title scene (src/client/scenes/Title.ts): tiled dirt,
+         warm glow, lurching hero zombie, stomped title, stat chips, red CTA. The
+         feed card and the screen you tap into should read as the same screen. -->
+    <div class="floor"></div>
+    <div class="glow"></div>
 
     <main class="card">
-      <div class="logo">🧟</div>
-      <h1 class="title">THE DAILY ZOMBLE</h1>
-      <div class="rule"></div>
+      <img class="hero" src="/assets/game/bz0.png" alt="" aria-hidden="true" />
 
-      <div class="stats">
-        <div class="stat"><span class="num" id="day">—</span><span class="lbl">DAY</span></div>
-        <div class="stat">
-          <span class="num" id="players">—</span><span class="lbl">PLAYING TODAY</span>
-        </div>
+      <div class="titleblock">
+        <div class="title-top">THE DAILY</div>
+        <h1 class="title-main">ZOMBLE</h1>
+        <div class="rule"></div>
+        <p class="tagline">SURVIVE THE DAILY SWARM</p>
       </div>
 
-      <div class="leader" id="leader">&nbsp;</div>
+      <div class="chips">
+        <div class="chip" id="stats">Loading…</div>
+        <div class="chip leader" id="leader">&nbsp;</div>
+      </div>
 
-      <p class="teaser">Map &amp; weapon are a secret.<br />One run. One shot at #1.</p>
-
-      <button class="play" id="play">▶ PLAY TODAY</button>
+      <div class="reset">Resets daily at 12AM Pacific</div>
     </main>
+
+    <button class="play" id="play">PLAY TODAY</button>
+
+    <div class="vignette"></div>
 
     <script type="module" src="splash.ts" defer></script>
   </body>

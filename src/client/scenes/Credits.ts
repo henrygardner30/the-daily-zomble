@@ -1,11 +1,7 @@
-import { Scene, GameObjects } from 'phaser';
+import type { GameObjects } from 'phaser';
 import * as Phaser from 'phaser';
 import { navigateTo } from '@devvit/web/client';
-import { TEXT_RES, RS, px } from '../ui';
-
-// Matte (desaturated) red for the full-width bottom button (matches Tutorial).
-const BTN_RED = 0xb02a2a;
-const BTN_RED_DOWN = 0x8f2020;
+import { TEXT_RES, RS, px, Backdrop, BottomButton, MenuScene } from '../ui';
 
 // [title, author, freesound id]
 const SOUNDS: [string, string, string][] = [
@@ -45,14 +41,12 @@ type Row = { obj: GameObjects.Text; absY: number; h: number };
 // scroll box laid out in columns, and a full-width BACK button to the home page.
 // Clipping is done by HIDING any line not fully inside the box (Phaser 4.2's
 // geometry masks don't clip text reliably here, so we avoid them).
-export class Credits extends Scene {
-  private floor!: GameObjects.TileSprite;
-  private overlay!: GameObjects.Rectangle;
+export class Credits extends MenuScene {
+  private backdrop!: Backdrop;
   private title!: GameObjects.Text;
   private box!: GameObjects.Graphics;
   private boxTop!: GameObjects.Graphics;
-  private btnBg!: GameObjects.Rectangle;
-  private btnLabel!: GameObjects.Text;
+  private btn!: BottomButton;
   private hint!: GameObjects.Text;
 
   private rows: Row[] = [];
@@ -69,20 +63,12 @@ export class Credits extends Scene {
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#0b0d11');
+    this.initPage();
     this.scroll = 0;
     this.dragFrom = null;
 
     // Backdrop: tiled dirt darkened (same family as Title / Game Over).
-    this.floor = this.add
-      .tileSprite(0, 0, 10, 10, 'floorpatch')
-      .setOrigin(0, 0)
-      .setTileScale(3 * RS)
-      .setDepth(-20);
-    this.overlay = this.add
-      .rectangle(0, 0, 10, 10, 0x05070a, 0.62)
-      .setOrigin(0, 0)
-      .setDepth(-19);
+    this.backdrop = new Backdrop(this, { overlayAlpha: 0.62 });
 
     this.title = this.add
       .text(0, 0, 'CREDITS', {
@@ -107,23 +93,13 @@ export class Credits extends Scene {
       .setVisible(false);
 
     // Full-width matte-red BACK bar pinned to the bottom.
-    this.btnBg = this.add
-      .rectangle(0, 0, 10, 10, BTN_RED)
-      .setOrigin(0, 0)
-      .setDepth(40)
-      .setInteractive({ useHandCursor: true });
-    this.btnLabel = this.add
-      .text(0, 0, 'BACK', {
-        fontFamily: 'Titan One',
-        color: '#fff5f5',
-        align: 'center',
-        resolution: TEXT_RES,
-      })
-      .setOrigin(0.5)
-      .setDepth(41);
-    this.btnBg.on('pointerover', () => this.btnBg.setFillStyle(BTN_RED_DOWN));
-    this.btnBg.on('pointerout', () => this.btnBg.setFillStyle(BTN_RED));
-    this.btnBg.on('pointerup', () => this.scene.start('Title'));
+    this.btn = new BottomButton(this, {
+      label: 'BACK',
+      trigger: 'up',
+      depth: 40,
+      labelDepth: 41,
+      onPress: () => this.scene.start('Title'),
+    });
 
     // Scroll input (wheel + click/touch drag) anywhere on the page.
     this.input.on('wheel', this.onWheel, this);
@@ -131,10 +107,7 @@ export class Credits extends Scene {
     this.input.on('pointermove', this.onMove, this);
     this.input.on('pointerup', this.onUp, this);
 
-    this.layout(this.scale.width, this.scale.height);
-    this.scale.on('resize', (s: Phaser.Structs.Size) =>
-      this.layout(s.width, s.height)
-    );
+    this.wireLayout();
   }
 
   /* ------------------------------ scrolling ------------------------------ */
@@ -176,22 +149,16 @@ export class Credits extends Scene {
 
   /* ------------------------------- layout -------------------------------- */
 
-  private layout(width: number, height: number): void {
+  protected override layout(width: number, height: number): void {
     this.cameras.resize(width, height);
     // `s` folds in the render scale (RS): clamp in design/CSS units, then scale to
     // physical game-space px. So every `* s` size below is already physical-correct.
     const s = Phaser.Math.Clamp(width / (480 * RS), 0.66, 1.3) * RS;
 
-    this.floor.setSize(width, height);
-    this.overlay.setSize(width, height);
+    this.backdrop.resize(width, height);
 
     // Bottom BACK button.
-    const btnH = Phaser.Math.Clamp(height * 0.13, px(58), px(104));
-    const btnTop = height - btnH;
-    this.btnBg.setPosition(0, btnTop).setSize(width, btnH);
-    this.btnLabel
-      .setFontSize(Phaser.Math.Clamp(width * 0.09, px(30), px(54)))
-      .setPosition(width / 2, btnTop + btnH / 2);
+    const btnTop = this.btn.layout(width, height);
 
     // Title near the top.
     this.title
