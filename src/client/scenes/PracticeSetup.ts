@@ -1,6 +1,6 @@
 // This allows people to play with their custom settings as many times as they want
 
-import { Scene, GameObjects } from 'phaser';
+import type { GameObjects } from 'phaser';
 import * as Phaser from 'phaser';
 import {
   WEAPONS,
@@ -20,11 +20,21 @@ import type {
   FireDirId,
   HealthId,
 } from '../../shared/api';
-import { TEXT_RES, RS, px } from '../ui';
-
-// Matte (desaturated) red for the full-width bottom button (matches Title/Tutorial).
-const BTN_RED = 0xb02a2a;
-const BTN_RED_DOWN = 0x8f2020;
+import {
+  TEXT_RES,
+  RS,
+  px,
+  BAR_SHORT,
+  Backdrop,
+  BottomButton,
+  MenuScene,
+} from '../ui';
+import {
+  type Bullet,
+  makeHeroSprite,
+  makeReticle,
+  makeWeaponSprite,
+} from '../preview/actors';
 
 // Maps a weapon id to its held-sprite texture (same set the game/Tutorial use).
 const WEAPON_TEX: Record<WeaponId, string> = {
@@ -54,24 +64,21 @@ const ROWS: { key: RowKey; label: string; ids: readonly string[] }[] = [
   { key: 'health', label: 'HEALTH', ids: HEALTH_IDS },
 ];
 
-// Lightweight preview entities (driven by hand each frame, no physics).
-type Bullet = { obj: GameObjects.Arc; vx: number; vy: number };
+// Rain is preview-specific; Bullet comes from the shared preview actors.
 type RainDrop = { obj: GameObjects.Rectangle; sp: number };
 
 // Configure-your-practice-run screen: pick the four modifiers and watch a live
 // animated preview, then start an UNRANKED run with that config.
-export class PracticeSetup extends Scene {
+export class PracticeSetup extends MenuScene {
   private config: DailyConfig = { ...DEFAULT_CONFIG };
 
   // Backdrop.
-  private floor!: GameObjects.TileSprite;
-  private overlay!: GameObjects.Rectangle;
+  private backdrop!: Backdrop;
 
   // Chrome.
   private header!: GameObjects.Text;
   private back!: GameObjects.Text;
-  private btnBg!: GameObjects.Rectangle;
-  private btnLabel!: GameObjects.Text;
+  private btn!: BottomButton;
 
   // Preview "stage": a framed region the animation plays inside.
   private frame!: GameObjects.Graphics;
@@ -117,7 +124,7 @@ export class PracticeSetup extends Scene {
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#0b0d11');
+    this.initPage();
 
     // Don't mutate the registry's shared config object -- clone today's config.
     this.config = {
@@ -126,15 +133,7 @@ export class PracticeSetup extends Scene {
     };
 
     // Backdrop: tiled dirt, darkened (like Title).
-    this.floor = this.add
-      .tileSprite(0, 0, 10, 10, 'floorpatch')
-      .setOrigin(0, 0)
-      .setTileScale(3 * RS)
-      .setDepth(-20);
-    this.overlay = this.add
-      .rectangle(0, 0, 10, 10, 0x05070a, 0.62)
-      .setOrigin(0, 0)
-      .setDepth(-19);
+    this.backdrop = new Backdrop(this, { overlayAlpha: 0.62 });
 
     // Header + back affordance.
     this.header = this.add
@@ -188,31 +187,16 @@ export class PracticeSetup extends Scene {
     }
 
     // Full-width matte-red PRACTICE button pinned to the bottom.
-    this.btnBg = this.add
-      .rectangle(0, 0, 10, 10, BTN_RED)
-      .setOrigin(0, 0)
-      .setDepth(20)
-      .setInteractive({ useHandCursor: true });
-    this.btnLabel = this.add
-      .text(0, 0, 'PRACTICE', {
-        fontFamily: 'Titan One',
-        color: '#fff5f5',
-        align: 'center',
-        resolution: TEXT_RES,
-      })
-      .setOrigin(0.5)
-      .setDepth(21);
-    this.btnBg.on('pointerover', () => this.btnBg.setFillStyle(BTN_RED_DOWN));
-    this.btnBg.on('pointerout', () => this.btnBg.setFillStyle(BTN_RED));
-    this.btnBg.on('pointerdown', () => {
-      this.btnBg.setFillStyle(BTN_RED_DOWN);
-      this.startRun();
+    this.btn = new BottomButton(this, {
+      label: 'PRACTICE',
+      trigger: 'down',
+      sizing: BAR_SHORT,
+      depth: 20,
+      labelDepth: 21,
+      onPress: () => this.startRun(),
     });
 
-    this.layout(this.scale.width, this.scale.height);
-    this.scale.on('resize', (s: Phaser.Structs.Size) =>
-      this.layout(s.width, s.height)
-    );
+    this.wireLayout();
   }
 
   // A comfortable tap target arrow with a hover colour change.
@@ -322,32 +306,18 @@ export class PracticeSetup extends Scene {
         .setVisible(false);
       this.rain.push({ obj, sp: px(280 + Math.random() * 180) });
     }
-    this.hero = this.add
-      .sprite(0, 0, 'player_walk', 0)
-      .setScale(0.95 * RS)
-      .setDepth(10)
-      .play('player_walk');
-    this.weapon = this.add
-      .image(0, 0, WEAPON_TEX[this.config.weapon])
-      .setScale(2.1 * RS)
-      .setDepth(12);
+    this.hero = makeHeroSprite(this).setDepth(10);
+    this.weapon = makeWeaponSprite(
+      this,
+      WEAPON_TEX[this.config.weapon]
+    ).setDepth(12);
     this.hpG = this.add.graphics().setDepth(16);
 
     // Cursor above the player: the player always RUNS toward it, and fire direction
     // is relative to that heading -- so this makes "Forward / Left / ..." make sense.
-    const ring = this.add
-      .circle(0, 0, px(9))
-      .setStrokeStyle(px(3), 0xffffff, 0.9);
-    const dot = this.add.circle(0, 0, px(2.5), 0xff3b3b);
-    this.reticle = this.add.container(0, 0, [ring, dot]).setDepth(18);
-    this.tweens.add({
-      targets: ring,
-      scale: 1.3,
-      alpha: 0.4,
-      duration: 650,
-      yoyo: true,
-      repeat: -1,
-    });
+    this.reticle = makeReticle(this, { radius: 9, pulseScale: 1.3 }).setDepth(
+      18
+    );
   }
 
   // Radial-gradient fog vignette: clear centre -> dark edges (same as the game).
@@ -489,12 +459,11 @@ export class PracticeSetup extends Scene {
   /*  Layout                                                                 */
   /* ---------------------------------------------------------------------- */
 
-  private layout(width: number, height: number): void {
+  protected override layout(width: number, height: number): void {
     this.cameras.resize(width, height);
 
     // Backdrop fills the screen.
-    this.floor.setSize(width, height);
-    this.overlay.setSize(width, height);
+    this.backdrop.resize(width, height);
 
     // Back affordance pinned top-left; header centered BELOW it so the two never
     // overlap on narrow screens.
@@ -529,20 +498,7 @@ export class PracticeSetup extends Scene {
     }
 
     // Full-width PRACTICE button pinned to the bottom.
-    const btnH = Phaser.Math.Clamp(height * 0.12, px(54), px(100));
-    const btnTop = height - btnH;
-    this.btnBg.setPosition(0, btnTop).setSize(width, btnH);
-    this.btnLabel
-      // Same label sizing as the SHARE/PLAY bars (capped by height too, so it does
-      // not balloon on wide/short screens the way a width-only formula does).
-      .setFontSize(
-        Phaser.Math.Clamp(
-          Math.min(width * 0.095, height * 0.067),
-          px(26),
-          px(50)
-        )
-      )
-      .setPosition(width / 2, btnTop + btnH / 2);
+    const btnTop = this.btn.layout(width, height);
 
     // Four selector rows between ~53% and the button. The arrows hug the value (the
     // exact X is set in applyConfig from the value's width); here we set Y + sizes.

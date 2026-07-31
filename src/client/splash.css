@@ -1,8 +1,27 @@
+/* Feed card for the post. Deliberately mirrors the Phaser Title scene so tapping
+   the post doesn't visibly change screens -- see splash.html. Colours, weights and
+   copy are lifted from src/client/scenes/Title.ts. */
+
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-family:
+    'TitanOne',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    Helvetica,
+    Arial,
+    sans-serif;
+}
+
+/* Same display face the game uses, so the two titles are identical. */
+@font-face {
+  font-family: 'TitanOne';
+  src: url('/assets/fonts/TitanOne-Regular.ttf') format('truetype');
+  font-display: swap;
 }
 
 html,
@@ -12,53 +31,74 @@ body {
 
 .app {
   position: relative;
-  height: 100vh;
+  height: 100dvh;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   color: #e8eaed;
-  background: radial-gradient(125% 100% at 50% 0%, #1b212a 0%, #0b0d11 72%);
+  background: #0b0d11;
+  /* Reserve the fixed CTA's height so centred content never sits under it. */
+  padding-bottom: 62px;
+  /* The card is one big tap target for requestExpandedMode. */
+  cursor: pointer;
 }
 
-/* --- Drifting fog wisps on the left & right edges --- */
-.fog {
+/* --- Backdrop: tiled dirt, darkened (Title's floor + overlay) --- */
+.floor {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 46%;
+  inset: 0;
+  background-image: url('/assets/game/floor0.png');
+  background-repeat: repeat;
+  /* 16px art at 3x, matching the game's setTileScale(3) */
+  background-size: 48px 48px;
+  image-rendering: pixelated;
+  opacity: 0.5;
+}
+
+/* Warm fire glow behind the zombie (Title's additive 'titleglow'). */
+.glow {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: min(560px, 130vw);
+  height: min(560px, 130vw);
+  transform: translate(-50%, -50%);
   pointer-events: none;
-  filter: blur(26px);
-  opacity: 0.55;
+  background: radial-gradient(
+    circle,
+    rgba(255, 138, 42, 0.5) 0%,
+    rgba(255, 96, 32, 0.22) 38%,
+    rgba(255, 80, 30, 0) 70%
+  );
+  animation: glow-breathe 1.6s ease-in-out infinite alternate;
 }
-.fog-left {
-  left: -10%;
-  background: radial-gradient(55% 45% at 32% 42%, rgba(160, 170, 180, 0.32), transparent 70%);
-  animation: drift-left 9s ease-in-out infinite alternate;
-}
-.fog-right {
-  right: -10%;
-  background: radial-gradient(55% 45% at 68% 58%, rgba(150, 160, 175, 0.28), transparent 70%);
-  animation: drift-right 11s ease-in-out infinite alternate;
-}
-@keyframes drift-left {
+@keyframes glow-breathe {
   from {
-    transform: translate(-4%, -7%);
+    opacity: 0.55;
+    transform: translate(-50%, -50%) scale(1);
   }
   to {
-    transform: translate(3%, 8%);
-  }
-}
-@keyframes drift-right {
-  from {
-    transform: translate(4%, 7%);
-  }
-  to {
-    transform: translate(-3%, -8%);
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(1.08);
   }
 }
 
-/* --- Content card --- */
+/* Darkens the edges over everything (Title's 'titlevignette'). */
+.vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(0, 0, 0, 0) 42%,
+    rgba(0, 0, 0, 0.55) 78%,
+    rgba(0, 0, 0, 0.88) 100%
+  );
+}
+
+/* --- Content --- */
 .card {
   position: relative;
   z-index: 1;
@@ -66,83 +106,135 @@ body {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 12px;
-  padding: 24px;
-  max-width: 440px;
+  gap: 10px;
+  padding: 18px 20px 0;
   width: 100%;
+  max-width: 460px;
 }
 
-.logo {
-  font-size: 46px;
-  line-height: 1;
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.6));
+/* Hero zombie, pixel-crisp, with Title's slow sway. */
+.hero {
+  width: clamp(96px, 30vw, 148px);
+  height: auto;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.7));
+  transform-origin: 50% 90%;
+  animation: sway 2.6s ease-in-out infinite alternate;
+}
+@keyframes sway {
+  from {
+    transform: rotate(-4deg);
+  }
+  to {
+    transform: rotate(4deg);
+  }
 }
 
-.title {
-  font-size: clamp(26px, 8vw, 44px);
-  font-weight: 900;
-  letter-spacing: 1px;
-  color: #ff3b3b;
-  text-shadow: 0 2px 0 #000, 0 0 20px rgba(255, 40, 40, 0.35);
-}
-
-.rule {
-  width: 72%;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, rgba(255, 59, 59, 0.5), transparent);
-}
-
-.stats {
-  display: flex;
-  gap: 30px;
-  margin-top: 4px;
-}
-.stat {
+.titleblock {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  animation: stomp 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
-.num {
-  font-size: clamp(22px, 6.5vw, 32px);
-  font-weight: 900;
-  color: #ffffff;
-}
-.lbl {
-  font-size: 11px;
-  letter-spacing: 1.5px;
-  color: #8b93a0;
-}
-
-.leader {
-  min-height: 18px;
-  font-size: clamp(12px, 3.4vw, 14px);
-  color: #ffd36b;
+/* Title's stompInTitle(): scale 1.7 -> 1 with a back ease. */
+@keyframes stomp {
+  from {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
-.teaser {
-  font-size: clamp(13px, 3.6vw, 15px);
-  line-height: 1.55;
+.title-top {
+  font-size: clamp(15px, 4.4vw, 21px);
+  letter-spacing: 1px;
+  color: #f3efe9;
+}
+
+.title-main {
+  font-size: clamp(34px, 11vw, 62px);
+  line-height: 1;
+  font-weight: 400;
+  color: #ff3b3b;
+  -webkit-text-stroke: 3px #240606;
+  paint-order: stroke fill;
+  text-shadow: 0 3px 0 rgba(0, 0, 0, 0.55);
+}
+
+.rule {
+  width: 62%;
+  height: 2px;
+  margin-top: 6px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 59, 59, 0.55),
+    transparent
+  );
+}
+
+.tagline {
+  margin-top: 4px;
+  font-size: clamp(10px, 2.9vw, 13px);
+  letter-spacing: 1.2px;
   color: #aab2bd;
 }
 
-.play {
+/* Live stat chips (Title's pill + label pairs). */
+.chips {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.chip {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: clamp(11px, 3.1vw, 14px);
+  color: #dbe2ea;
+  background: rgba(12, 16, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  /* long usernames must never widen the card */
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip.leader {
+  color: #ffd36b;
+}
+
+.reset {
   margin-top: 8px;
+  font-size: clamp(9px, 2.5vw, 11px);
+  color: #9aa3b0;
+}
+
+/* Full-width matte-red CTA, pinned to the bottom like Title's. */
+.play {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
   border: none;
-  border-radius: 12px;
-  padding: 12px 28px;
-  font-size: clamp(16px, 4.6vw, 20px);
-  font-weight: 900;
+  width: 100%;
+  padding: 15px 12px;
+  font-size: clamp(19px, 5.4vw, 28px);
   letter-spacing: 0.5px;
-  color: #0b0d11;
-  background: #ff2b2b;
+  color: #fff5f5;
+  background: #b02a2a;
   cursor: pointer;
-  box-shadow: 0 6px 0 #a30f0f, 0 9px 20px rgba(0, 0, 0, 0.45);
-  animation: pulse 1.4s ease-in-out infinite;
+  animation: pulse 1.44s ease-in-out infinite;
 }
 .play:active {
-  transform: translateY(3px);
-  box-shadow: 0 3px 0 #a30f0f, 0 5px 12px rgba(0, 0, 0, 0.4);
+  background: #8f2020;
+  animation: none;
 }
 @keyframes pulse {
   0%,
@@ -150,6 +242,25 @@ body {
     transform: scale(1);
   }
   50% {
-    transform: scale(1.04);
+    transform: scale(1.03);
+  }
+}
+
+/* Short/landscape feeds: drop the sway and shrink the stack so nothing clips. */
+@media (max-height: 420px) {
+  .app {
+    padding-bottom: 52px;
+  }
+  .hero {
+    width: clamp(70px, 18vw, 100px);
+  }
+  .card {
+    gap: 6px;
+  }
+  .play {
+    padding: 11px 12px;
+  }
+  .reset {
+    display: none;
   }
 }

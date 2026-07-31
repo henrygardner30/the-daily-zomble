@@ -8,5 +8,8 @@ export const triggers = new Hono();
 // and tripped Reddit's "too many posts" limit. Create posts from the subreddit
 // menu ("Create a new post") when you actually want one.
 triggers.post('/on-app-install', (c) => {
-  return c.json<TriggerResponse>({ status: 'success', message: 'App installed' }, 200);
+  return c.json<TriggerResponse>(
+    { status: 'success', message: 'App installed' },
+    200
+  );
 });

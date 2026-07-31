@@ -13,8 +13,11 @@
     "dir": "dist/client",
     "entrypoints": {
       "default": {
-        "entry": "game.html",
-        "height": "tall"
+        "entry": "splash.html",
+        "height": "regular"
+      },
+      "game": {
+        "entry": "game.html"
       }
     }
   },

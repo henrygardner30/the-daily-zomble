@@ -1,11 +1,16 @@
 import { Scene } from 'phaser';
 import * as Phaser from 'phaser';
-import { TEXT_RES, px } from '../ui';
+import {
+  ASSETS_READY,
+  buildFloorPatch,
+  buildRoadTiles,
+  buildSheet,
+} from '../assets';
 
 // Zombie-apocalypse pixel-art tiles -- kept crisp with NEAREST filtering.
-const FLOOR_VARIANTS = ['floor0', 'floor1', 'floor2', 'floor3'];
+// The floor tiles and bz0-3 are NOT here: Boot already loaded and composed those
+// for the title screen (see assets.ts TITLE_TEXTURES).
 const PIXEL_TEXTURES = [
-  ...FLOOR_VARIANTS,
   'barrel',
   'tree',
   'haybale',
@@ -59,34 +64,10 @@ export class Preloader extends Scene {
   }
 
   init() {
-    // Dark, on-theme loading screen centered on the actual screen size (no blue
-    // template flash, no off-center bar on mobile).
-    const { width, height } = this.scale;
-    this.cameras.main.setBackgroundColor('#0b0d11');
-
-    this.add
-      .text(width / 2, height / 2 - px(34), 'THE DAILY ZOMBLE', {
-        fontFamily: 'Titan One',
-        fontSize: `${px(22)}px`,
-        color: '#ff3b3b',
-        align: 'center',
-        resolution: TEXT_RES,
-      })
-      .setOrigin(0.5);
-
-    const barW = Math.min(width * 0.6, px(320));
-    const barX = width / 2 - barW / 2;
-    const barY = height / 2 + px(12);
-    this.add
-      .rectangle(width / 2, barY, barW + px(6), px(20))
-      .setStrokeStyle(px(2), 0x3a4250);
-    const bar = this.add
-      .rectangle(barX + px(2), barY, px(2), px(12), 0xff2b2b)
-      .setOrigin(0, 0.5);
-
-    this.load.on('progress', (progress: number) => {
-      bar.width = px(2) + (barW - px(4)) * progress;
-    });
+    // No loading screen. Boot launches this scene BEHIND the Title screen, so the
+    // player is looking at the big zombie the whole time this runs. Rendering is
+    // switched off entirely -- there is nothing here to draw.
+    this.scene.setVisible(false);
   }
 
   preload() {
@@ -101,8 +82,8 @@ export class Preloader extends Scene {
       this.load.image(k, `${k}.png`);
     }
 
-    // Walk-cycle frames (player, skinny + big zombie) + fire frames -- composed
-    // into sheets in create().
+    // Walk-cycle frames (player + skinny zombie) and fire frames -- composed into
+    // sheets in create(). The big zombie's frames came with Boot.
     for (const k of [
       'p0',
       'p1',
@@ -112,10 +93,6 @@ export class Preloader extends Scene {
       'z1',
       'z2',
       'z3',
-      'bz0',
-      'bz1',
-      'bz2',
-      'bz3',
       'f0',
       'f1',
       'f2',
@@ -153,14 +130,16 @@ export class Preloader extends Scene {
       }
     }
 
-    // Compose a varied floor patch (random terrain tiles) that the game tiles
-    // across the arena -- so the ground isn't one repeated tile.
-    this.buildFloorPatch();
-    this.buildRoadTiles();
+    // The floor patch is already built (Boot needs it for the title backdrop);
+    // this call no-ops on the existing texture and is kept only so the game still
+    // works if the title art is ever built somewhere else.
+    buildFloorPatch(this);
+    buildRoadTiles(this);
 
     // Build uniform spritesheets from the trimmed frames + define the walk anims.
-    this.buildSheet('player_walk', ['p0', 'p1', 'p2', 'p3']);
-    this.buildSheet('zombie_walk', ['z0', 'z1', 'z2', 'z3']);
+    // 'big_zombie_walk' is absent here -- Boot composed it for the hero zombie.
+    buildSheet(this, 'player_walk', ['p0', 'p1', 'p2', 'p3']);
+    buildSheet(this, 'zombie_walk', ['z0', 'z1', 'z2', 'z3']);
     this.anims.create({
       key: 'player_walk',
       frames: this.anims.generateFrameNumbers('player_walk', {
@@ -180,20 +159,9 @@ export class Preloader extends Scene {
       repeat: -1,
     });
 
-    this.buildSheet('big_zombie_walk', ['bz0', 'bz1', 'bz2', 'bz3']);
-    this.anims.create({
-      key: 'big_zombie_walk',
-      frames: this.anims.generateFrameNumbers('big_zombie_walk', {
-        start: 0,
-        end: 3,
-      }),
-      frameRate: 4, // slower lumber
-      repeat: -1,
-    });
-
     // Looping fire (from the tileset's explosion frames; tinted orange in-game).
     // Slow base rate; each fire varies its own speed in createFire().
-    this.buildSheet('fire_anim', ['f0', 'f1', 'f2']);
+    buildSheet(this, 'fire_anim', ['f0', 'f1', 'f2']);
     this.anims.create({
       key: 'fire_anim',
       frames: this.anims.generateFrameNumbers('fire_anim', {
@@ -204,95 +172,10 @@ export class Preloader extends Scene {
       repeat: -1,
     });
 
-    // Move to the in-view Title gate (fetches today's challenge; PLAY routes to
-    // the Tutorial on the first run, or the lobby if already played).
-    this.scene.start('Title');
-  }
-
-  // Composes trimmed frames into a uniform spritesheet, each frame centered in a
-  // 48px cell and pixel-upscaled (NEAREST). Avoids per-frame size jitter.
-  private buildSheet(key: string, frameKeys: string[]): void {
-    const CELL = 48; // 16px art upscaled 3x
-    const sheet = this.textures.createCanvas(
-      key,
-      CELL * frameKeys.length,
-      CELL
-    );
-    if (!sheet) return;
-    const ctx = sheet.context;
-    ctx.imageSmoothingEnabled = false;
-    frameKeys.forEach((fk, i) => {
-      const img = this.textures.get(fk).getSourceImage();
-      if (
-        !(img instanceof HTMLImageElement || img instanceof HTMLCanvasElement)
-      )
-        return;
-      const dw = img.width * 3;
-      const dh = img.height * 3;
-      ctx.drawImage(img, i * CELL + (CELL - dw) / 2, (CELL - dh) / 2, dw, dh);
-      sheet.add(i, 0, i * CELL, 0, CELL, CELL);
-    });
-    sheet.refresh();
-    this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
-  }
-
-  // Composes the modular-road pieces into two strip textures:
-  //   road_v = [left curb | centre dash | right curb]  (48x16, tiled vertically)
-  //   road_h = [top curb / centre dash / bottom curb]  (16x48, tiled horizontally)
-  // so the game can lay full 3-tile-wide roads with proper curbs + lane markings.
-  private buildRoadTiles(): void {
-    const T = 16;
-    const compose = (key: string, parts: string[], vertical: boolean): void => {
-      const w = vertical ? T : T * parts.length;
-      const h = vertical ? T * parts.length : T;
-      const tex = this.textures.createCanvas(key, w, h);
-      if (!tex) return;
-      const ctx = tex.context;
-      ctx.imageSmoothingEnabled = false;
-      parts.forEach((p, i) => {
-        const img = this.textures.get(p).getSourceImage();
-        if (
-          img instanceof HTMLImageElement ||
-          img instanceof HTMLCanvasElement
-        ) {
-          ctx.drawImage(img, vertical ? 0 : i * T, vertical ? i * T : 0);
-        }
-      });
-      tex.refresh();
-      this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
-    };
-    // road_v repeats DOWN the world, so its 3 pieces sit side-by-side (a row).
-    compose('road_v', ['road_lcurb', 'road_vdash', 'road_rcurb'], false);
-    // road_h repeats ACROSS the world, so its 3 pieces stack (a column).
-    compose('road_h', ['road_tcurb', 'road_hdash', 'road_bcurb'], true);
-  }
-
-  // Composes an 8x8 patch of random terrain tiles. The game tiles this across the
-  // arena, so the floor looks varied instead of one repeated tile.
-  private buildFloorPatch(): void {
-    const TILE = 16;
-    const N = 8;
-    const tex = this.textures.createCanvas('floorpatch', TILE * N, TILE * N);
-    if (!tex) return;
-    const ctx = tex.context;
-    ctx.imageSmoothingEnabled = false;
-    for (let ry = 0; ry < N; ry++) {
-      for (let rx = 0; rx < N; rx++) {
-        const key =
-          FLOOR_VARIANTS[Math.floor(Math.random() * FLOOR_VARIANTS.length)] ??
-          'floor0';
-        const img = this.textures.get(key).getSourceImage();
-        if (
-          img instanceof HTMLImageElement ||
-          img instanceof HTMLCanvasElement
-        ) {
-          ctx.drawImage(img, rx * TILE, ry * TILE);
-        }
-      }
-    }
-    tex.refresh();
-    this.textures
-      .get('floorpatch')
-      .setFilter(Phaser.Textures.FilterMode.NEAREST);
+    // Title is already on screen. Signal it so its PLAY button goes live, then
+    // shut this scene down -- its only job was the bulk load.
+    this.registry.set('assetsReady', true);
+    this.game.events.emit(ASSETS_READY);
+    this.scene.stop();
   }
 }
