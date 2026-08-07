@@ -21,14 +21,24 @@ export async function getDaily(): Promise<DailyResponse> {
   return (await res.json()) as DailyResponse;
 }
 
+// Bounded so a stalled request can't hang the death->GameOver transition forever.
+const SCORE_SUBMIT_TIMEOUT_MS = 8000;
+
 export async function submitScore(body: ScoreRequest): Promise<ScoreResponse> {
-  const res = await fetch('/api/score', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`score ${res.status}`);
-  return (await res.json()) as ScoreResponse;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SCORE_SUBMIT_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/score', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`score ${res.status}`);
+    return (await res.json()) as ScoreResponse;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Stamp the server-side run clock when a ranked run begins (anti-cheat Layer 2).

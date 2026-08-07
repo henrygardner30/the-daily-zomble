@@ -890,6 +890,7 @@ export class Game extends Scene {
   /* ---------------------------------------------------------------------- */
 
   private updatePickups(): void {
+    if (this.dead) return;
     const got = this.pickups.update(
       this.time.now,
       this.player.x,
@@ -945,6 +946,10 @@ export class Game extends Scene {
   private die(): void {
     this.dead = true;
     this.player.setVelocity(0, 0);
+    // Arcade Physics keeps stepping bodies on their last velocity even though
+    // update() bails out early once dead -- freeze zombies so they don't drift
+    // for the rest of the death transition.
+    for (const zombie of this.zombies) zombie.setVelocity(0, 0);
     // cut zombie growls AND the ticking clock the instant they die
     this.audio.stopAll();
     // death sting (plays over the transition)
