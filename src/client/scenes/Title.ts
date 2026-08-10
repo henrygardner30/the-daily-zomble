@@ -51,6 +51,9 @@ export class Title extends MenuScene {
 
   // False until Preloader (running behind this screen) finishes the bulk load.
   private assetsReady = false;
+  // 'pending' until /api/daily settles -- without this, a fast tap after assets
+  // load treats a still-null daily as offline practice and skips the ranked run.
+  private dailyStatus: 'pending' | 'ready' | 'offline' = 'pending';
 
   constructor() {
     super('Title');
@@ -59,6 +62,7 @@ export class Title extends MenuScene {
   init(): void {
     this.daily = null;
     this.assetsReady = false;
+    this.dailyStatus = 'pending';
   }
 
   create(): void {
@@ -159,22 +163,21 @@ export class Title extends MenuScene {
 
   // This screen is shown BEFORE the game's art and audio have loaded (that's the
   // point -- no loading screen). PLAY has to stay inert until Preloader is done,
-  // or Tutorial/Game would start with missing textures.
+  // or Tutorial/Game would start with missing textures. It also waits for
+  // /api/daily so we don't mis-route a first play as practice.
   private watchAssets(): void {
-    if (this.registry.get('assetsReady') === true) {
-      this.assetsReady = true;
-      return;
-    }
     this.btn.setText('LOADING…');
     this.btn.setRestColor(BTN_WAITING);
 
+    if (this.registry.get('assetsReady') === true) {
+      this.assetsReady = true;
+      this.maybeUnlockPlay();
+      return;
+    }
+
     const onReady = (): void => {
       this.assetsReady = true;
-      if (!this.btn.label.active) return;
-      this.btn.setText('PLAY TODAY');
-      this.btn.setRestColor(BTN_RED);
-      // The label changed width; re-run layout so it re-centres on the button.
-      this.relayout();
+      this.maybeUnlockPlay();
     };
     this.game.events.once(ASSETS_READY, onReady);
     // game.events outlives this scene, so a Credits/Tutorial hop mid-load would
@@ -184,12 +187,23 @@ export class Title extends MenuScene {
     );
   }
 
+  // Unlock PLAY only once both the bulk assets and /api/daily have settled.
+  private maybeUnlockPlay(): void {
+    if (!this.assetsReady || this.dailyStatus === 'pending') return;
+    if (!this.btn.label.active) return;
+    this.btn.setText('PLAY TODAY');
+    this.btn.setRestColor(BTN_RED);
+    // The label changed width; re-run layout so it re-centres on the button.
+    this.relayout();
+  }
+
   /* ------------------------------ data ---------------------------------- */
 
   private async loadDaily(): Promise<void> {
     try {
       const daily = await getDaily();
       this.daily = daily;
+      this.dailyStatus = 'ready';
       this.registry.set('config', daily.config);
       this.registry.set('daily', daily);
       this.statsLabel.setText(
@@ -204,16 +218,18 @@ export class Title extends MenuScene {
       this.popChips();
       this.relayout();
     } catch {
+      this.dailyStatus = 'offline';
       this.statsLabel.setText('OFFLINE   ·   PRACTICE');
       this.leaderLabel.setText(' ');
       this.relayout();
     }
+    this.maybeUnlockPlay();
   }
 
   private onPlay(): void {
-    // Tapping through mid-load would start the game without its textures.
-    if (!this.assetsReady) return;
-    if (this.daily) {
+    // Wait for textures AND today's daily payload (or an explicit offline fail).
+    if (!this.assetsReady || this.dailyStatus === 'pending') return;
+    if (this.dailyStatus === 'ready' && this.daily) {
       // Already did today's ranked run -> jump straight to their result (YOU DIED
       // screen) with rank + practice, instead of a separate lobby.
       if (this.daily.alreadyPlayed) {
